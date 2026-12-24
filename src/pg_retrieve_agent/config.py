@@ -57,7 +57,7 @@ class DatabaseConfig(Section):
     schema_: str = Field("agent", alias="schema", pattern=r"^[a-z_][a-z0-9_]*$")
     migrate: Literal["auto", "check"] = "auto"
     pool_min: int = Field(1, ge=0)
-    pool_max: int = Field(10, ge=1)
+    pool_max: int = Field(5, ge=1)  # a turn needs one only at its start and end
     statement_timeout_ms: int = Field(10000, ge=1)
 
     @field_validator("schema_")

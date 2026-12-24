@@ -409,8 +409,7 @@ Quality is measured in the evaluation repository through the API.
 token pass-through, the core's tools within the agent's collections, citations, the limits
 of a turn, retention, traces and metrics.
 
-**Not built, and not accepted in the configuration:** the guard (8), rate limits of external servers (10), limits per principal (10), Chat Completions (3.3), a
-container image. **The agent's own `full_text` token is refused until the guard exists,** so
+**Not built, and not accepted in the configuration:** the guard (8), rate limits of external servers (10), limits per principal (10), Chat Completions (3.3). **The agent's own `full_text` token is refused until the guard exists,** so
 the agent never reads more than the core gives the user directly.
 
 **Settled while building:**
@@ -463,3 +462,46 @@ the agent never reads more than the core gives the user directly.
   asked to. Whether it pins by itself is a question for the evaluation.
 - One model counted 3.3 to 3.7 characters per token over whole requests, but about 2.6 for a
   page of numbers in LaTeX, hence the default of 2.5.
+
+## 16. Container image
+
+As in the core (core spec 16), so that a deployment handles both the same way.
+
+### 16.1 Build and runtime
+
+- `Containerfile`, two stages on `python:3.14-slim`. The runtime stage holds only
+  `/app/.venv` with the locked dependencies; no uv, sources or tests. `linux/amd64`.
+- UID 10001, group 0; nothing under `/app` is writable, and nothing is written at run time.
+  It runs under OpenShift's random UID and with a read-only root filesystem.
+- `pg-retrieve-agent serve` by default; `migrate` is the same image with another command.
+  Port 8080, JSON logs on standard output, probes `/health` (liveness) and `/ready`
+  (readiness, which needs the database but neither the core nor a model).
+- Nothing site-specific: the configuration and its prompt files are mounted, for example
+  from a ConfigMap, and secrets come as variables or `_FILE` mounts. A private CA is added
+  in a deployment's own layer, or as a bundle that `SSL_CERT_FILE` names.
+
+### 16.2 Deployment
+
+- The agent, the core and the UI are separate services in separate pods, so that each is
+  updated, restarted and scaled alone.
+- Any replica can take any turn, since conversations are in PostgreSQL. Each replica opens up
+  to `database.pool_max` connections (default 5) and holds one only at the start and the end
+  of a turn. Pools of all services and replicas together must stay below the database's
+  `max_connections`, with room for migrations and other users.
+- Measured on 2026-12-24 with ten conversations at once over short documents: 190 MB when
+  idle, 264 MB at most. A request of 512 MiB leaves room for longer documents; the limit
+  should be higher, for example 1 GiB.
+- With several replicas set `database.migrate: check` and run `migrate` as a Job first.
+- On `SIGTERM` the service stops taking requests and gives running turns 10 seconds; what
+  they have by then is stored as `incomplete`.
+
+### 16.3 Smoke test
+
+`scripts/test-image.sh`, run by CI on every pull request: the image runs under another UID
+with a read-only root filesystem and the example configuration, migrates, gets ready,
+refuses a request without a token, and stops on `SIGTERM`.
+
+### 16.4 Open
+
+**Publishing.** No image is published yet. The core pushes to `ghcr.io` on release tags;
+the same is proposed here for the first release.

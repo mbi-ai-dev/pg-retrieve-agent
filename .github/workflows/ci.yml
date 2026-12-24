@@ -44,6 +44,28 @@ jobs:
       - name: Tests
         run: uv run pytest
 
+  image:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      PGA_TEST_DSN: host=127.0.0.1 port=5432 user=postgres password=test dbname=postgres sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build image
+        run: |
+          docker buildx build --load -f Containerfile -t pg-retrieve-agent:ci \
+            --build-arg VERSION=ci --build-arg REVISION="${GITHUB_SHA}" .
+      - name: Smoke test
+        run: CONTAINER_ENGINE=docker scripts/test-image.sh pg-retrieve-agent:ci
+
   build:
     needs: check
     runs-on: ubuntu-latest

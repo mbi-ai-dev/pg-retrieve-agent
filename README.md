@@ -32,6 +32,17 @@ answer = client.responses.create(model="papers", input="What limits the resoluti
 print(answer.output_text)
 ```
 
+## Container image
+
+```sh
+podman build -t pg-retrieve-agent .
+eval "$(scripts/test-db.sh start)"
+scripts/test-image.sh pg-retrieve-agent   # runs it as OpenShift would
+```
+
+It holds no configuration: mount the YAML file and its prompts, and name the file in
+`PG_RETRIEVE_AGENT_CONFIG`. No image is published yet.
+
 ## Development
 
 ```sh
