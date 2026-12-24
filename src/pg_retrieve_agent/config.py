@@ -73,7 +73,7 @@ class CoreConfig(Section):
 
     url: str = Field(pattern=r"^https?://")
     mcp_path: str = Field("/mcp", pattern=r"^/")
-    me_path: str = Field("/me", pattern=r"^/")
+    me_path: str = Field("/v1/me", pattern=r"^/")  # core 0.3 and older: /me
     timeout_seconds: float = Field(30, gt=0)
 
     @property

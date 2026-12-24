@@ -26,7 +26,7 @@ The package is general. No institution, corpus, endpoint or model name is in cod
 ```
 client ──► agent ──► model endpoint (OpenAI-compatible)
              │
-             ├────► core: MCP (tools), HTTP (/me)
+             ├────► core: MCP (tools), HTTP (/v1/me)
              ├────► further MCP servers (section 5)
              └────► PostgreSQL (conversations, own schema)
 ```
@@ -35,7 +35,7 @@ client ──► agent ──► model endpoint (OpenAI-compatible)
   request.
 - Core tools are called over MCP (`list_collections`, `search`, `list_documents`,
   `outline`, `get_document`, `get_chunk`), so the agent does not depend on the paths of
-  the core's HTTP API, except for `/me`.
+  the core's HTTP API, except for `/v1/me`.
 - **Framework: PydanticAI** (decided 2026-12-24), for the model and tool loop only. Checked with
   version 2.84.0 against local MCP servers on 2026-12-24:
   - headers are set per run, and concurrent runs with different tokens stay separate;
@@ -113,7 +113,7 @@ Responses API would re-fetch. The guard and all access checks apply unchanged.
 ## 4. Identity and access
 
 - Every `/v1` request needs a bearer token. The agent issues none and knows no users: it
-  calls the core's `/me` with the token and takes the principal from the answer, cached
+  calls the core's `/v1/me` with the token and takes the principal from the answer, cached
   for at most `auth.cache_seconds` (default 60). Tokens are never stored or logged.
 - The token goes to the core with every tool call, so the user's own collection rights
   apply.
@@ -440,10 +440,12 @@ the agent never reads more than the core gives the user directly.
   through `outline` and `get_chunk`. To be dropped when the core returns it.
 - **Evaluation parameters** of the core's `search` (`explain`, `lex_ranker`, ...) are hidden
   from the model.
-- **`core.me_path`** is `/me` for core v0.3.0 and becomes `/v1/me` with its versioned API.
+- **`core.me_path`** is `/v1/me`, the core's versioned API since v0.4.0. A deployment with an
+  older core sets it to `/me`.
 - **Traces:** core calls carry the trace of the turn, but their parent span is the turn, not
   always the single tool call.
-- Tested by hand against core v0.3.0 with lexical search and one gateway model.
+- Tested by hand against core v0.3.0 with lexical search, and v0.4.0 with lexical and vector
+  search, with one gateway model.
 
 **Further MCP servers (5), settled while building:**
 

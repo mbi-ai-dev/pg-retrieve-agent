@@ -19,7 +19,7 @@ ENV = {
 def test_the_example_is_valid_and_reads_its_prompt() -> None:
     config = load_config(ENV)
     assert config.core.mcp_url == "https://search.example.org/mcp"
-    assert config.core.me_url == "https://search.example.org/api/me"
+    assert config.core.me_url == "https://search.example.org/api/v1/me"
     assert "papers" in config.agents["papers"].prompt
 
 
