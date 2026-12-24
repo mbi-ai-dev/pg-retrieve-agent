@@ -36,3 +36,51 @@ jobs:
           [[ "${GITHUB_REF_NAME}" =~ (a|b|rc)[0-9]+$ ]] && prerelease="--prerelease"
           gh release create "${GITHUB_REF_NAME}" dist/* \
             --title "${GITHUB_REF_NAME}" --notes-file notes.md ${prerelease}
+
+  image:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      PGA_TEST_DSN: host=127.0.0.1 port=5432 user=postgres password=test dbname=postgres sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tags
+        id: tags
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pg-retrieve-agent"
+          tags="-t ${image}:${version}"
+          if [[ ! "${version}" =~ (a|b|rc)[0-9]+$ ]]; then  # no moving tags for prereleases
+            tags="${tags} -t ${image}:${version%.*} -t ${image}:latest"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tags=${tags}" >> "$GITHUB_OUTPUT"
+      - name: Builder
+        run: docker buildx create --use --driver docker-container
+      - name: Build and smoke test
+        run: |
+          docker buildx build --load -f Containerfile -t pg-retrieve-agent:release \
+            --build-arg VERSION="${{ steps.tags.outputs.version }}" \
+            --build-arg REVISION="${GITHUB_SHA}" .
+          CONTAINER_ENGINE=docker scripts/test-image.sh pg-retrieve-agent:release
+      - name: Log in to ghcr.io
+        run: echo "${{ github.token }}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+      - name: Push with provenance and SBOM
+        run: |
+          docker buildx build --push -f Containerfile --platform linux/amd64 \
+            --provenance=mode=max --sbom=true \
+            --build-arg VERSION="${{ steps.tags.outputs.version }}" \
+            --build-arg REVISION="${GITHUB_SHA}" \
+            ${{ steps.tags.outputs.tags }} .

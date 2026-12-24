@@ -49,5 +49,6 @@ and what may leave to external ones), `citations`, `context`
 - `config.py`, `migrate.py` and `telemetry.py` follow the core's modules of the same purpose.
 - Until the first release `migrations/0001_agent.sql` is edited in place.
 - Releases: `scripts/release.sh [--dry-run] [patch|minor|major|<version>]` on a clean,
-  pushed `main`. The container image
-  is built and tested in CI (`Containerfile`, `scripts/test-image.sh`) but not published.
+  pushed `main`.
+- The container image (`Containerfile`, `scripts/test-image.sh`) is built and tested in CI.
+  The release workflow publishes it to `ghcr.io`, only for release tags.

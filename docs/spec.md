@@ -501,7 +501,10 @@ As in the core (core spec 16), so that a deployment handles both the same way.
 with a read-only root filesystem and the example configuration, migrates, gets ready,
 refuses a request without a token, and stops on `SIGTERM`.
 
-### 16.4 Open
+### 16.4 Publishing
 
-**Publishing.** No image is published yet. The core pushes to `ghcr.io` on release tags;
-the same is proposed here for the first release.
+- On a tag `v<version>` the release workflow builds the image, runs the smoke test and pushes
+  it to `ghcr.io/<owner>/pg-retrieve-agent`, with build provenance and an SBOM. Only release
+  tags publish.
+- Tags: `<version>`, `<major>.<minor>` and `latest`; a prerelease gets only `<version>`.
+- A deployment names an exact version, not a moving tag.
