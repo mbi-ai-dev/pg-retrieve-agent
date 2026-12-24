@@ -1,0 +1,8 @@
+# Only pyproject.toml, uv.lock, LICENSE, NOTICE and src/ enter the build (Containerfile).
+*
+!pyproject.toml
+!uv.lock
+!LICENSE
+!NOTICE
+!src/
+**/__pycache__
