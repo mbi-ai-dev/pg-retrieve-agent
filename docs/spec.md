@@ -1,6 +1,6 @@
 # pg-retrieve-agent: specification
 
-Status: draft of 2026-12-24. Steps 1 and 2 of section 13 are implemented; section 15
+Status: draft of 2026-12-24. Steps 1 to 3 of section 13 are implemented; section 15
 says what that covers and what was settled while building it. Paragraphs marked
 **Proposed** still need confirmation; section 14 lists what is open.
 "Core" is [pg-retrieve](https://github.com/mbi-ai-dev/pg-retrieve); "core spec" is its
@@ -40,7 +40,7 @@ client ──► agent ──► model endpoint (OpenAI-compatible)
   version 2.84.0 against local MCP servers on 2026-12-24:
   - headers are set per run, and concurrent runs with different tokens stay separate;
   - several MCP servers can be combined, with an allow-list and a name prefix for each;
-  - a history processor can replace tool results by stubs before a model call.
+  - a wrapper around the model can replace tool results by stubs before a model call.
     **The processed history replaces the original in the run's messages.** The agent
     therefore stores tool results itself, when they arrive (section 7), and never treats
     the framework's history as the record;
@@ -232,7 +232,8 @@ processing.
 
 ### 7.2 What the model sees
 
-Deterministic rules, applied in code before each turn; no model writes summaries.
+Deterministic rules, applied in code to a copy of the record before each model request; no
+model writes summaries. The stored record stays complete.
 
 | Age of a tool result | Shown as |
 |---|---|
@@ -240,19 +241,34 @@ Deterministic rules, applied in code before each turn; no model writes summaries
 | older | a stub |
 | pinned, any age | in full |
 
-- **Stub:** handle, document id, title, pages or section, chunk ids, and the sentences
-  of the answer that cite the handle, copied verbatim. They hold the value, uncertainty,
-  energy and period that were used, without a parser for physics quantities
-  (**proposed**; the notes ask for "exact facts" and leave the extraction open).
+- **Stub:** per source the handle, collection, document id, title, chunk id, pages, lines and
+  section, and a note that it was shortened. Questions and answers stay in full, so the
+  facts that were used, with their citations, are still there. (An earlier draft copied the
+  citing sentences into the stub, which would only repeat the answer.)
 - **Re-fetch:** for a stub the model calls `get_chunk` with the same id instead of
   searching again. A `superseded` answer is passed on, so the model knows that the text
   has changed.
-- **Pinning:** the tools `pin(handle)` and `unpin(handle)` of the agent itself, with a
-  limit on pinned tokens.
+- **Pinning:** the tools `pin(handle)` and `unpin(handle)` of the agent itself
+  (`server_label` `agent`). The limit is `context.pinned_tokens` for all pinned sources
+  together. Pins follow the branch of the conversation, since they are read from its tool
+  calls.
 - `context.full_turns` (default 2) is configurable, so the evaluation can compare rules.
-- If the context still exceeds the model's budget, the oldest unpinned results become
-  stubs earlier, and then the oldest turns are dropped, with an event. Nothing is cut
-  silently.
+- **Size.** With `context_tokens` set for a model, a request that would not fit is reduced
+  in this order, until it fits:
+  1. a single result of more than half the room is replaced by its stub, with the note to
+     read a smaller part;
+  2. results before the newest ones become stubs, the oldest first, also in this turn;
+  3. the oldest turns are left out, except those with a pinned source, and the model is
+     told;
+  4. the newest results become stubs, with the same note as in 1. They go last: a model
+     that is not shown what it just read asks for it again.
+
+  If that is not enough the turn fails with `context_length_exceeded`. Sizes are estimated
+  from characters (`context.chars_per_token`, default 2.5), since the tokenizer belongs to
+  the model.
+- **Nothing is cut silently:** `pg_retrieve.context` of the response counts, for the last
+  model request, results `shortened` and `too_long`, `dropped_turns`, the `pinned` handles,
+  and shortened sources that were `read_again` under the same handle. The trace has the same numbers as events.
 
 ## 8. Output guard
 
@@ -345,7 +361,7 @@ The rules of core spec 15 apply: OpenTelemetry, ids and numbers only, content on
 
 - `invoke_agent` for the turn, `chat <model>` per model call, `execute_tool <name>` per
   tool call with `server`, sizes and returned chunk ids;
-- events `context.stubbed`, `.refetched`, `.pinned`, `.truncated`, `guard.redacted`,
+- events `context.shortened`, `.too_long`, `.dropped_turns`, `guard.redacted`,
   `guard.argument_refused` and `citation.unknown`.
 
 `traceparent` is sent to the core and to `internal` servers, not to `external` ones.
@@ -367,7 +383,7 @@ Quality is measured in the evaluation repository through the API.
 
 ## 14. Open points
 
-1. Confirm the proposals: citation handles (6), retention and stub facts (7), limits for
+1. Confirm the proposals: citation handles (6), retention (7), limits for
    external arguments (5.2, not needed before the first external server).
 2. **Model endpoint:** streamed and parallel tool calls, the round trip of their results
    and citing by handle worked with four chat models of the first planned endpoint, one
@@ -393,8 +409,7 @@ Quality is measured in the evaluation repository through the API.
 token pass-through, the core's tools within the agent's collections, citations, the limits
 of a turn, retention, traces and metrics.
 
-**Not built, and not accepted in the configuration:** context rules and pinning (7.2), the
-guard (8), rate limits of external servers (10), limits per principal (10), Chat Completions (3.3), a
+**Not built, and not accepted in the configuration:** the guard (8), rate limits of external servers (10), limits per principal (10), Chat Completions (3.3), a
 container image. **The agent's own `full_text` token is refused until the guard exists,** so
 the agent never reads more than the core gives the user directly.
 
@@ -437,3 +452,14 @@ the agent never reads more than the core gives the user directly.
 - Tested by hand with `arxiv-mcp-server` 0.8.2 (an older protocol version, with sessions)
   and a fake source code server whose code contradicted a document. The model reported
   both values and cited both.
+
+**Context rules (7.2), settled while building:**
+
+- The run and the database keep every result in full. The view is made anew from the record
+  before each model request, so changing the rules also changes old conversations, and the
+  check on external arguments (5.2) still sees what the model no longer does.
+- Tested by hand with one model in six-turn conversations over invented reports: it read
+  shortened passages again when it needed more than its earlier answer, and pinned when
+  asked to. Whether it pins by itself is a question for the evaluation.
+- One model counted 3.3 to 3.7 characters per token over whole requests, but about 2.6 for a
+  page of numbers in LaTeX, hence the default of 2.5.

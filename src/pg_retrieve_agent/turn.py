@@ -42,6 +42,14 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 from pg_retrieve_agent import prompt, tools
 from pg_retrieve_agent.citations import Citer
 from pg_retrieve_agent.config import AgentConfig, Config
+from pg_retrieve_agent.context import (
+    AGENT,
+    OWN_TOOLS,
+    ContextError,
+    ContextModel,
+    own_tools,
+    read_again,
+)
 from pg_retrieve_agent.servers import ServerError, Servers
 from pg_retrieve_agent.store import Store, Turn, new_id
 
@@ -87,6 +95,8 @@ def error_code(exc: BaseException) -> tuple[str, str]:
         return "server_error", "the document service failed"
     if isinstance(exc, ServerError):
         return "server_error", f"the source {exc} is not available"
+    if isinstance(exc, ContextError):
+        return "context_length_exceeded", "the conversation is too long for the model"
     return "server_error", "the turn failed"
 
 
@@ -199,12 +209,22 @@ class Runner:
             instructions = prompt.build(
                 self.agent.prompt, await self._collections(server), self._servers.items
             )
-            agent = Agent(
+            model = ContextModel(
                 self.model,
+                self.config.context,
+                self.config.models.chat[self.agent.model].context_tokens,
+                self.response["max_output_tokens"],
+            )
+            agent = Agent(
+                model,
                 deps_type=tools.TurnState,
                 name=self.response["model"],
                 instructions=instructions,
-                toolsets=[tools.core_tools(server), *self._servers.toolsets()],
+                toolsets=[
+                    tools.core_tools(server),
+                    *self._servers.toolsets(),
+                    *own_tools(self.config.context),
+                ],
                 capabilities=[Instrumentation(self.instrumentation)],
             )
             result = None
@@ -226,15 +246,31 @@ class Runner:
                             self._on_event(event, state)
             finally:
                 self.response["usage"] = _usage(usage)
+                self._report_context(model)
         if result is None:
             raise AgentRunError("the run ended without a result")
         messages = result.new_messages()
+        if model.view is not None:
+            everything = result.all_messages()
+            again = read_again(everything, len(everything) - len(messages), model.view)
+            self.response["pg_retrieve"]["context"]["read_again"] = again
         last = messages[-1]
         if isinstance(last, ModelResponse) and last.finish_reason == "length":
             self._incomplete("max_output_tokens")
         elif state.limited:
             self._incomplete(state.limited)
         return messages
+
+    def _report_context(self, model: ContextModel) -> None:
+        """What the last model request of the turn did not show, for the client and the trace."""
+        if model.view is None:
+            return
+        report = model.view.report()
+        self.response["pg_retrieve"] = {"context": report}
+        span = trace.get_current_span()
+        for name in ("shortened", "too_long", "dropped_turns"):
+            if report[name]:
+                span.add_event(f"context.{name}", {"pg_retrieve_agent.count": report[name]})
 
     async def _collections(self, server: Any) -> list[dict[str, Any]]:
         args = tools.scoped({}, self.agent.collections)
@@ -351,7 +387,10 @@ class Runner:
         self.emit("response.output_item.done", output_index=opened.at, item=opened.item)
 
     def _tool_call(self, name: str, arguments: str, call_id: str) -> None:
-        server, name = self._servers.of(name) or (tools.CORE, name)
+        server, name = self._servers.of(name) or (
+            AGENT if name in OWN_TOOLS else tools.CORE,
+            name,
+        )
         item = {
             "id": new_id("mcp"),
             "type": "mcp_call",
