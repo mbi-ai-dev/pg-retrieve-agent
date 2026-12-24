@@ -9,7 +9,12 @@ OpenAI-compatible API. Used by `pg-retrieve-chat` and by the evaluation.
 - Corpus and institution specifics (prompts, collections, MCP servers, guard policy) are
   configuration from a deployment package (`pg-retrieve-delphi`, `pg-retrieve-mbi`).
 
-Status: scaffold only. The service is not implemented.
+Status: the first version is implemented (spec section 15 says what is built and what is
+not). The agent's own `full_text` token must stay refused until the output guard exists.
+
+Modules in `src/pg_retrieve_agent`: `api` (routes), `turn` (one turn as a stream of
+events), `tools` (the core's MCP tools: scope, handles), `citations`, `store`
+(PostgreSQL), `identity` (`/me`), `prompt`, `config`, `app` (lifecycle).
 
 ## Rules
 
@@ -34,5 +39,12 @@ Status: scaffold only. The service is not implemented.
 - Python ≥ 3.12 with `uv`; direnv (`.envrc`) syncs `.venv`. ruff, mypy (strict), pytest,
   pre-commit, commitizen; conventional commit messages.
 - Checks: `uv run ruff check`, `uv run ruff format --check`, `uv run mypy`, `uv run pytest`.
+- Database tests need `PGA_TEST_DSN`: `eval "$(scripts/test-db.sh start)"` starts a
+  disposable PostgreSQL in podman. Never point it at a real instance. Without it they are
+  skipped, also in `scripts/release.sh`.
+- `tests/fake_core.py` imitates the core. When the real core behaves differently, change the
+  fake first, so that the test fails.
+- `config.py`, `migrate.py` and `telemetry.py` follow the core's modules of the same purpose.
+- Until the first release `migrations/0001_agent.sql` is edited in place.
 - Releases: `scripts/release.sh [--dry-run] [patch|minor|major|<version>]` on a clean,
   pushed `main`. There is no container image yet.

@@ -1,7 +1,8 @@
 # pg-retrieve-agent: specification
 
-Status: draft of 2026-12-24. Nothing here is implemented. Paragraphs marked **Proposed**
-are choices made in this draft that still need confirmation; section 14 lists what is open.
+Status: draft of 2026-12-24. The first version (13, step 1) is implemented; section 15
+says what that covers and what was settled while building it. Paragraphs marked
+**Proposed** still need confirmation; section 14 lists what is open.
 "Core" is [pg-retrieve](https://github.com/mbi-ai-dev/pg-retrieve); "core spec" is its
 `docs/spec.md`.
 
@@ -382,5 +383,41 @@ Quality is measured in the evaluation repository through the API.
 6. **External servers** stay a matter of configuration (decided 2026-12-24). Left for when
    a deployment wants one: sign-in at external services, and whether users are told or can
    switch them off.
-7. **Collections of an agent and `/me`:** core v0.3.0 serves `/me` without `/v1`; the path
-   is configuration until the core has its versioned API.
+
+## 15. The first version (2026-12-24)
+
+**Built:** `/v1/models`, `/v1/responses` (streaming and not), conversations, `/v1/info`,
+token pass-through, the core's tools within the agent's collections, citations, the limits
+of a turn, retention, traces and metrics.
+
+**Not built, and not accepted in the configuration:** further MCP servers (5), context rules
+and pinning (7.2), the guard (8), limits per principal (10), Chat Completions (3.3), a
+container image. **The agent's own `full_text` token is refused until the guard exists,** so
+the agent never reads more than the core gives the user directly.
+
+**Settled while building:**
+
+- **A turn that ends early** is `incomplete`, with a reason of our own next to OpenAI's
+  `max_output_tokens`: `max_steps`, `max_tool_calls`, `max_duration` or `cancelled`. After
+  the first two the model has answered from what it had. What was written is stored, and
+  the next turn sees the question and that text, not the tool results.
+- **Leaving a stream cancels the turn.** Without streaming a disconnect is noticed only
+  about every 15 seconds. A stream sends a comment every 15 seconds while a model is
+  silent, so that proxies keep it open.
+- **One turn at a time** per conversation; a second is 409 `conversation_busy`. A turn lost
+  with its replica blocks for its time limit plus one minute.
+- **Branches.** `previous_response_id` may name an earlier turn. The conversation's items
+  are those of the newest branch. A deleted response is taken out of the chain.
+- **`output` of a tool call** is the core's result as received, with scores, for the
+  evaluation. The model sees it with handles and without scores.
+- **Links** are templates over a document's `source` (`citations.links`), only `http` and
+  `https`. Without one, `url` is the document's MCP URI, `pg-retrieve://...`.
+- **`source` of a document opened without a search.** In core v0.3.0 `get_document` does not
+  return it and `list_documents` returns `null` for it, so the agent asks once per document
+  through `outline` and `get_chunk`. To be dropped when the core returns it.
+- **Evaluation parameters** of the core's `search` (`explain`, `lex_ranker`, ...) are hidden
+  from the model.
+- **`core.me_path`** is `/me` for core v0.3.0 and becomes `/v1/me` with its versioned API.
+- **Traces:** core calls carry the trace of the turn, but their parent span is the turn, not
+  always the single tool call.
+- Tested by hand against core v0.3.0 with lexical search and one gateway model.
