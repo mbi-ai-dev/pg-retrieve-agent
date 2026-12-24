@@ -1,6 +1,6 @@
 [project]
 name = "pg-retrieve-agent"
-version = "0.0.0"
+version = "0.1.0rc1"
 description = "Agent service on top of pg-retrieve, with an OpenAI-compatible API"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]

@@ -1418,7 +1418,7 @@ wheels = [
 
 [[package]]
 name = "pg-retrieve-agent"
-version = "0.0.0"
+version = "0.1.0rc1"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
