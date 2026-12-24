@@ -1,3 +1,13 @@
+## v0.1.0rc2 (2026-12-24)
+
+### Feat
+
+- cite the page of the passage
+
+### Fix
+
+- use the core's /v1/me by default
+
 ## v0.1.0rc1 (2026-12-24)
 
 ### Feat
