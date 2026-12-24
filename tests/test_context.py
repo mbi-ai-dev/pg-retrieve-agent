@@ -94,6 +94,14 @@ def test_stubs_of_other_results() -> None:
     assert bare == {"note": SHORTENED}
 
 
+def test_parts_of_a_long_read_become_stubs_of_their_document() -> None:
+    read = {"collection": "c", "doc_id": "d", "title": "T", "parts": [chunk(1), chunk(2)]}
+    pin = turn(2, {"pinned": "s2"}, tool="pin")
+    found = contents(fit([*turn(1, read), *pin, *conversation(1)], 1, None))[0]
+    assert (found["collection"], found["doc_id"]) == ("c", "d")  # to read it again
+    assert ["text" in p for p in found["parts"]] == [False, True]
+
+
 def test_a_pinned_source_stays_once() -> None:
     hits = {"hits": [chunk(1), chunk(2)]}
     pin = turn(2, {"pinned": "s1"}, tool="pin")

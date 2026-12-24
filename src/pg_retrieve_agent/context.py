@@ -38,7 +38,7 @@ AGENT = "agent"
 """The `server_label` of the agent's own tools."""
 OWN_TOOLS = ("pin", "unpin")
 
-LISTS = ("hits", "documents")
+LISTS = ("hits", "documents", "parts")
 KEPT = (
     "handle", "collection", "doc_id", "title", "chunk_id", "pages", "lines", "heading_path",
 )  # fmt: skip
@@ -201,7 +201,7 @@ def _stub(content: Any, keep: set[str], note: str) -> Any:
         for name in LISTS
         if name in content
     }
-    return {**out, "note": note}
+    return {**_kept(content), **out, "note": note}
 
 
 def _kept(entry: dict[str, Any]) -> dict[str, Any]:

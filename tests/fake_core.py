@@ -36,6 +36,12 @@ CHUNKS = {
     },
 }  # fmt: skip
 SOURCES = {"alpha": {"url": "https://example.org/alpha.pdf"}, "plan": None}
+LONG = {
+    1: "# The long report", 2: "", 3: "The Beta widget has a mass of 15.1 kg.", 4: "",
+    5: "Its colour was hard to measure, as this paragraph over two pages explains.", 6: "",
+    7: "The colour is green.", 8: "", 9: "The Gamma widget has a mass of 17.9 kg.",
+}  # fmt: skip
+LONG_PAGES = {4: (1, 5), 5: (5, 8), 6: (9, 9)}  # page -> lines
 
 
 class FakeCore:
@@ -45,7 +51,19 @@ class FakeCore:
         self.calls: list[tuple[str, dict[str, Any], str, str | None]] = []
         self.me_calls = 0
         self.delay = 0.0
+        self.pages_fail = False
         self.url = ""
+
+    def long(self, pages: dict[str, int] | None) -> CallToolResult:
+        if self.pages_fail and pages:
+            return CallToolResult(content=[TextContent(type="text", text="busy")], is_error=True)
+        first, last = LONG_PAGES[pages["from"]] if pages else (1, 9)
+        head = {"collection": "papers/widgets", "doc_id": "long", "title": "The long report"}
+        text = "\n".join(f"{n}\t{LONG[n]}" for n in range(first, last + 1))
+        where = {"lines": [first, last], "pages": [pages["from"]] * 2 if pages else [4, 6]}
+        return result(
+            {**head, **where, "version": 1, "heading_path": [], "text": text, "next": None}
+        )
 
     def app(self) -> ASGIApp:
         server = MCPServer("fake-core")
@@ -110,9 +128,14 @@ class FakeCore:
 
         @server.tool(structured_output=False)
         def get_document(
-            ctx: Context, doc_id: str, collection: str | None = None
+            ctx: Context,
+            doc_id: str,
+            collection: str | None = None,
+            pages: dict[str, int] | None = None,
         ) -> CallToolResult:  # like the core, without `source`
-            record(ctx, "get_document", {"doc_id": doc_id})
+            record(ctx, "get_document", {"doc_id": doc_id, "pages": pages})
+            if doc_id == "long":
+                return self.long(pages)
             chunk = {k: v for k, v in CHUNKS["c-alpha"].items() if k != "chunk_id"}
             return result({**chunk, "text": f"10\t{chunk['text']}", "next": None})
 

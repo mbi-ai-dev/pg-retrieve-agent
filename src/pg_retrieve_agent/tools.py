@@ -7,6 +7,7 @@ handle on everything the model may cite.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
@@ -43,6 +44,8 @@ HIDDEN = {
 """Parameters for the evaluation, not for a model."""
 CONNECT_S = 5.0
 """A server that does not answer must not hold up every turn."""
+MAX_PAGES = 20
+"""A read over more pages is not divided: each page costs a call."""
 NOISE = {"scores", "ranks", "index", "part", "fingerprint"}
 
 
@@ -77,8 +80,69 @@ async def process(
     if ctx.tool_call_id:
         state.raw[ctx.tool_call_id] = result
     if name == "get_document":
-        await find_source(call, result, state.book)
+        parts, _ = await asyncio.gather(divide(call, result), find_source(call, result, state.book))
+        if parts:
+            head = {k: v for k, v in result.items() if k not in PART_FIELDS}
+            return {**head, "parts": [_part(head, p, state.book) for p in parts]}
     return for_model(name, result, state.book)
+
+
+PART_FIELDS = ("text", "lines", "pages", "heading_path", "line_cut")
+
+
+async def divide(call: CallTool, read: dict[str, Any]) -> list[dict[str, Any]]:
+    """The text of a read over several pages, divided by page; empty when it stays whole.
+
+    The core is asked for the lines of each page. It widens a page by what may be on it, so
+    a line that several pages claim gets them all.
+    """
+    pages, lines = read.get("pages"), read.get("lines")
+    if not pages or not lines or not 0 < pages[1] - pages[0] < MAX_PAGES:
+        return []
+    texts = str(read.get("text")).split("\n")
+    if len(texts) != lines[1] - lines[0] + 1:
+        return []
+    where = {"doc_id": read.get("doc_id"), "collection": read.get("collection")}
+    numbers = range(pages[0], pages[1] + 1)
+    found = await asyncio.gather(
+        *(call("get_document", {**where, "pages": {"from": n, "to": n}}) for n in numbers),
+        return_exceptions=True,
+    )
+    spans: list[list[int]] = [[] for _ in texts]
+    for number, answer in zip(numbers, found, strict=True):
+        if isinstance(answer, BaseException):
+            if isinstance(answer, Exception) and "no_page" in str(answer):
+                continue
+            log.info("a read stays whole", extra={"error": type(answer).__name__})
+            return []
+        page = as_object(answer)
+        if page.get("version") != read.get("version"):
+            return []
+        first, last = page["lines"]
+        last = page["next"]["lines"]["to"] if page.get("next") else last
+        for i in range(max(first, lines[0]), min(last, lines[1]) + 1):
+            spans[i - lines[0]].append(number)
+
+    parts: list[dict[str, Any]] = []
+    for i, text in enumerate(texts):
+        number = lines[0] + i
+        blank = not text.partition("\t")[2].strip()
+        span = [spans[i][0], spans[i][-1]] if spans[i] else None
+        if parts and (blank or span == parts[-1]["pages"]):
+            parts[-1]["text"] += "\n" + text
+            parts[-1]["lines"][1] = number
+        elif span is None:
+            return []
+        else:
+            path = read.get("heading_path") if not parts else None  # known for the start only
+            part = {"pages": span, "lines": [number, number], "heading_path": path, "text": text}
+            parts.append(part)
+    return parts if len(parts) > 1 else []
+
+
+def _part(head: dict[str, Any], part: dict[str, Any], book: SourceBook) -> dict[str, Any]:
+    cited = _cited({**head, **part}, book)
+    return {k: cited[k] for k in ("handle", *part) if cited[k] is not None}
 
 
 async def find_source(call: CallTool, read: dict[str, Any], book: SourceBook) -> None:
