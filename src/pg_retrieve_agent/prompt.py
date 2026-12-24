@@ -23,6 +23,8 @@ Citing
 - Every source in a tool result has a `handle`, such as s3. Put it in square brackets \
 directly after each statement it supports: "The value is 12.4 [s3]." Write several as [s3][s5].
 - Cite only handles you were given, and the passage you read rather than the whole document.
+- A long read comes in `parts`, one per page, each with its own handle. Cite the part in which \
+the fact stands, not its neighbours.
 - Give numbers as printed, with their uncertainties and units.
 - Write in your own words and quote only briefly. The reader can open the original at the \
 cited page.

@@ -117,6 +117,20 @@ def test_a_document_read_without_a_search_is_linked(start: Start, core: FakeCore
     assert [i.type for i in first.output] == ["mcp_call", "mcp_call", "message"]
 
 
+def test_a_long_read_is_cited_by_the_page_of_the_passage(start: Start, core: FakeCore) -> None:
+    client = start(scripts.long_reader).client()
+    response = client.responses.create(model="widgets", input="How heavy is Gamma?")
+    note = response.output[-1].content[0].annotations[0]  # type: ignore[union-attr, index]
+    details = note.pg_retrieve  # type: ignore[union-attr]
+    assert (details["pages"], details["lines"]) == ([6, 6], [9, 9])
+    assert details["title"] == "The long report"
+
+    core.pages_fail = True  # then the whole read is one source, as wide as it was
+    response = client.responses.create(model="widgets", input="How heavy is Gamma?")
+    note = response.output[-1].content[0].annotations[0]  # type: ignore[union-attr, index]
+    assert note.pg_retrieve["pages"] == [4, 6]  # type: ignore[union-attr]
+
+
 def test_an_agent_stays_in_its_collections(start: Start, core: FakeCore) -> None:
     svc = start(scripts.prober)
     response = svc.client().responses.create(model="widgets", input="Read the plans")

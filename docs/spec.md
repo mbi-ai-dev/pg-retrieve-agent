@@ -205,6 +205,11 @@ servers:
   and `end_index`, plus an extra field `pg_retrieve` with `server`, `collection`, `doc_id`,
   `version`, `chunk_id`, `lines`, `pages`, `heading_path` and `rights`, as far as known.
   Unknown pages are `null`, never guessed.
+- **A read over several pages is shown in parts,** one per page, each with its own handle, so
+  that a citation names the page of the passage and not of everything that was read. A
+  paragraph that runs over a page break is a part of its own with both pages. The agent
+  gets the lines of each page from the core, with one `get_document` call per page; for
+  more than 20 pages, or when a call fails, the read stays in one piece.
 - `url` comes from the document's `source` field, or the server's `link` template.
 - **The reader checks details in the original.** A citation leads to the PDF at its source
   (CDS, arXiv, DOI) and names the page. The UI shows the page number, and where `url` is

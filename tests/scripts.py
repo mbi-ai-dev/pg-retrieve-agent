@@ -84,3 +84,15 @@ async def prober(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator
         yield call(1, "get_chunk", chunk_id="c-secret")
     else:
         yield "Nothing. Tools: " + ", ".join(sorted(t.name for t in info.function_tools))
+
+
+async def long_reader(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Any]:
+    """Reads the long document and cites what says something about the Gamma widget."""
+    done = returns(messages)
+    if not done:
+        yield call(0, "get_document", doc_id="long")
+    else:
+        content: Any = done[0].content
+        for part in content.get("parts", [content]):
+            if "Gamma" in part["text"]:
+                yield f"It is 17.9 kg [{part['handle']}]."
