@@ -35,7 +35,7 @@ client ──► agent ──► model endpoint (OpenAI-compatible)
 - Core tools are called over MCP (`list_collections`, `search`, `list_documents`,
   `outline`, `get_document`, `get_chunk`), so the agent does not depend on the paths of
   the core's HTTP API, except for `/me`.
-- **Proposed framework: PydanticAI**, used for the model and tool loop only. Checked with
+- **Framework: PydanticAI** (decided 2026-12-24), for the model and tool loop only. Checked with
   version 2.84.0 against local MCP servers on 2026-12-24:
   - headers are set per run, and concurrent runs with different tokens stay separate;
   - several MCP servers can be combined, with an allow-list and a name prefix for each;
@@ -56,12 +56,25 @@ outside both. Errors have OpenAI's form, `{"error": {"message", "type", "param",
 | `POST /v1/responses` | one turn, streaming or not |
 | `GET /v1/responses/{id}` | a stored response |
 | `DELETE /v1/responses/{id}` | delete a stored response |
-| `POST /v1/conversations`, `GET` and `DELETE /v1/conversations/{id}` | conversations |
+| `GET` and `POST /v1/conversations`; `GET`, `POST` and `DELETE /v1/conversations/{id}` | conversations |
 | `GET /v1/conversations/{id}/items` | the items of a conversation |
 | `POST /v1/chat/completions` | compatibility layer (3.3) |
 
-OpenAI's API has no call that lists a user's conversations, which a chat UI needs.
-**Proposed:** `GET /v1/conversations` as a documented extension, paged, own ones only.
+**Conversations are stored here, not in the UI.** The context rules, re-fetching and the
+guard need the full tool results, which the UI never receives, and the evaluation uses
+conversations without a UI. `pg-retrieve-chat` therefore keeps no copy; it holds only its
+sign-in session and display settings, and uses this API:
+
+| The UI wants to | Call |
+|---|---|
+| list a user's conversations | `GET /v1/conversations`, paged, own ones only |
+| open one | `GET /v1/conversations/{id}/items` |
+| continue it | `POST /v1/responses` with `conversation` |
+| rename it | `POST /v1/conversations/{id}` with `metadata.title` |
+| delete it | `DELETE /v1/conversations/{id}` |
+
+All but the list are calls of OpenAI's API. The list is our own documented extension. The
+first question, shortened, is the title until the user changes it.
 
 ### 3.1 Requests
 
@@ -121,7 +134,7 @@ declared once and chosen per agent.
 | Key | Meaning |
 |---|---|
 | `url` | streamable HTTP endpoint. A stdio-only server runs as a sidecar behind an HTTP bridge; the agent starts no processes |
-| `auth` | `none` (default), `secret` (a bearer token of its own, by secret name) or `user_token` (the caller's token is passed on) |
+| `auth` | `none` (default), `secret` (a bearer token of its own, by secret name) or `user_token` (the caller's token is passed on). More kinds can be added, such as OAuth or a user's own account at an external service |
 | `tools` | allow-list, required. Other tools of the server are not shown to the model |
 | `prefix` | put before tool names, default the server's name: `arxiv_search`. The core has none |
 | `scope` | `internal` or `external`, required (5.2) |
@@ -165,11 +178,12 @@ servers:
   source:
     url: ${SOURCE_MCP_URL}
     scope: internal
-    auth: secret
-    token_secret: PGA_SOURCE_TOKEN
+    rights: open-source
     use_instructions: true
     tools: [search_code, read_file]        # as the server names them
-    guidance: Source code of the experiment's software. Use it for how a quantity is computed.
+    guidance: >
+      Source code of the experiment's software. It is the final authority on what the
+      software does. Use it when the documents do not answer, and say when they disagree.
   arxiv:
     url: ${ARXIV_MCP_URL}
     scope: external
@@ -189,6 +203,11 @@ servers:
   `version`, `chunk_id`, `lines`, `pages`, `heading_path` and `rights`, as far as known.
   Unknown pages are `null`, never guessed.
 - `url` comes from the document's `source` field, or the server's `link` template.
+- **The reader checks details in the original.** A citation leads to the PDF at its source
+  (CDS, arXiv, DOI) and names the page. The UI shows the page number, and where `url` is
+  the PDF itself it can add `#page=<n>`, which browsers' viewers understand. The number is
+  the page of the PDF file, which can differ from the printed one, and the UI says so.
+  This needs page data in the core's documents; without it only the section is shown.
 - Results of further servers have no common format. The generic rule is one handle per
   tool result, with server, tool and arguments as provenance. Adapters that find single
   papers or files in a result can follow, per server, once we have real servers.
@@ -234,17 +253,30 @@ Deterministic rules, applied in code before each turn; no model writes summaries
 
 ## 8. Output guard
 
-The guard limits verbatim text from sources that are not open. It is code, not a prompt.
+The limits concern what the reader gets, not what the model reads. The model works with
+whole chunks (about 900 tokens) and sections of restricted sources; only copied wording in
+the answer is limited, never the facts and numbers.
+
+Two parts work together:
+
+- **The prompt does most of the work:** answer in your own words, quote restricted sources
+  only briefly, and cite the page so that the reader can look up the details. It is tuned
+  with the evaluation. An answer that follows it is never touched by the guard.
+- **The guard is the safety net,** in code, since a model does not follow a prompt every
+  time. How often it acts measures how good the prompt is.
+
 
 - Each source has `rights`: from the core's hit, or the server's `rights` setting. The
   values that count as open are configuration (`guard.open`); a missing value is
   restricted.
 - The answer is compared with all restricted text shown to the model in the conversation,
-  on normalised words. A run longer than `guard.max_words` (**proposed** 25) or, summed
-  per document, more than `guard.max_chars` (**proposed** 200) is shortened, and the
+  on normalised words. A run longer than `guard.max_words` (default 25) or, summed
+  per document, more than `guard.max_chars` (default 200) is shortened, and the
   citation remains.
 - For open sources that require attribution (`guard.attribution`), the annotation carries
   the attribution line.
+- Source code under an open licence is quoted freely: its server's `rights` setting names
+  the licence, and `guard.open` contains it.
 - **Streaming.** Text cannot be recalled once sent, so the guard holds back the last
   `guard.max_words` words until they are checked. The delay is about one sentence.
 - **Tool results.** `output` of an `mcp_call` shows only metadata and a short snippet for
@@ -297,7 +329,7 @@ agents:
     collections: ["papers/*"]   # further narrowed by the user's rights
     prompt_file: prompts/papers.md
     servers: [arxiv]
-guard: {open: [cc0, cc-by]}
+guard: {open: [cc0, cc-by, open-source]}
 ```
 
 `collections` is enforced in code on the arguments of every core tool, not left to the
@@ -332,20 +364,23 @@ Quality is measured in the evaluation repository through the API.
 
 ## 14. Open points
 
-1. Confirm the proposals: PydanticAI (2), listing conversations (3), limits for external
-   arguments (5.2), citation handles (6), retention and stub facts (7), guard thresholds (8).
-2. **Model endpoint:** tool calling, parallel calls and streaming of tool calls have not
-   been tested on the endpoints of the planned deployments.
+1. Confirm the proposals: citation handles (6), retention and stub facts (7), limits for
+   external arguments (5.2, not needed before the first external server).
+2. **Model endpoint:** streamed and parallel tool calls, the round trip of their results
+   and citing by handle worked with four chat models of the first planned endpoint, one
+   simple question each (2026-12-24). Open: which model, judged on real questions, and
+   behaviour with long contexts and many steps.
 3. **Clients:** which parts of the Responses API do common clients support, and do they
    accept extra annotation fields and event types?
 4. **arXiv server:** self-hosted or a hosted service? Self-hosting keeps the choice of
    what is sent, and reaches only arXiv. To check: arXiv's terms and rate limits, and the
    rights of full texts, which differ per paper.
 5. **Source-code server:** the DELPHI one (`delphi-pam-mcp`) offers streamable HTTP, so it
-   needs no bridge. Open: authentication, and whether every user of the agent may see the
-   code. Its citations name a file, patch and deck, a first case for an adapter (6).
-6. **External services and personal data:** may questions of users lead to requests to
-   outside services in each deployment, and must users be told or be able to switch it
-   off per request?
+   needs no bridge, and its code is open source, so every user may see it (2026-12-24).
+   Open: the name of its licence. Its citations name a file, patch and deck, a first case
+   for an adapter (6).
+6. **External servers** stay a matter of configuration (decided 2026-12-24). Left for when
+   a deployment wants one: sign-in at external services, and whether users are told or can
+   switch them off.
 7. **Collections of an agent and `/me`:** core v0.3.0 serves `/me` without `/v1`; the path
    is configuration until the core has its versioned API.
