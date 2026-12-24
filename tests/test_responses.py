@@ -106,7 +106,8 @@ def test_an_agent_stays_in_its_collections(start: Start, core: FakeCore) -> None
     assert "Secret" not in response.model_dump_json()
     assert "search" not in {name for name, _, _, _ in core.calls}
     assert response.output_text == (
-        "Nothing. Tools: get_chunk, get_document, list_collections, list_documents, outline, search"
+        "Nothing. Tools: get_chunk, get_document, list_collections, list_documents, outline,"
+        " pin, search, unpin"
     )
 
 

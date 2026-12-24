@@ -99,6 +99,7 @@ class ChatModel(Section):
     endpoint: str
     model: str
     temperature: float | None = Field(None, ge=0)
+    context_tokens: int | None = Field(None, ge=1)  # None: never shortened for its size
     timeout_seconds: float = Field(120, gt=0)
     extra_body: dict[str, Any] = {}  # merged into every request, e.g. to switch reasoning
 
@@ -181,6 +182,14 @@ class LimitsConfig(Section):
     max_input_chars: int = Field(50000, ge=1)
 
 
+class ContextConfig(Section):
+    """What the model is shown of earlier turns."""
+
+    full_turns: int = Field(2, ge=1)  # with tool results in full, the current one included
+    pinned_tokens: int = Field(8000, ge=0)  # 0: no pinning
+    chars_per_token: float = Field(2.5, gt=0)  # to estimate sizes; low is careful
+
+
 class CitationsConfig(Section):
     links: list[str] = ["{url}"]
     """Templates over the fields of a document's `source`; the first complete one is used."""
@@ -198,7 +207,7 @@ class TelemetryConfig(Section):
 CORE_PREFIXES = ("core", "search", "list", "get", "outline")
 """Not for other servers, so that no prefixed name looks like a tool of the core."""
 
-HASHED_SECTIONS = ("models", "servers", "external", "agents", "limits", "citations")
+HASHED_SECTIONS = ("models", "servers", "external", "agents", "limits", "context", "citations")
 """The sections that can change answers, and so enter the config hash."""
 
 
@@ -214,6 +223,7 @@ class Config(Section):
     external: ExternalConfig = ExternalConfig()
     agents: dict[str, AgentConfig] = Field(min_length=1)
     limits: LimitsConfig = LimitsConfig()
+    context: ContextConfig = ContextConfig()
     citations: CitationsConfig = CitationsConfig()
     conversations: ConversationsConfig = ConversationsConfig()
     telemetry: TelemetryConfig = TelemetryConfig()
@@ -226,9 +236,16 @@ class Config(Section):
             for server in agent.servers:
                 if server not in self.servers:
                     raise ValueError(f"agents.{name}: unknown server {server!r}")
+        needed = self.limits.max_output_tokens + self.context.pinned_tokens
+        for name, model in self.models.chat.items():
+            if model.context_tokens is not None and model.context_tokens <= needed:
+                raise ValueError(
+                    f"models.chat.{name}: context_tokens must exceed limits.max_output_tokens"
+                    " and context.pinned_tokens together"
+                )
         prefixes = [self.prefix(name) for name in self.servers]
         for name, prefix in zip(self.servers, prefixes, strict=True):
-            if prefixes.count(prefix) > 1 or prefix in CORE_PREFIXES or name == "core":
+            if prefixes.count(prefix) > 1 or prefix in CORE_PREFIXES or name in ("core", "agent"):
                 raise ValueError(f"servers.{name}: the prefix {prefix!r} is taken")
             if not re.fullmatch(r"[a-z][a-z0-9-]*", prefix):
                 raise ValueError(f"servers.{name}: give a prefix of a-z, 0-9 and -")

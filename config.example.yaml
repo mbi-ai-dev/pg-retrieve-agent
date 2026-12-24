@@ -23,6 +23,8 @@ models:
       endpoint: main
       model: ${CHAT_MODEL}
       temperature: 0
+      context_tokens: 131072        # of the model as served; without it nothing is
+                                    # shortened to fit
       # extra_body:                 # reasoning off where a model has it on by default
       #   chat_template_kwargs: {enable_thinking: false}
 
@@ -53,6 +55,11 @@ agents:
     prompt_file: prompts/papers.example.md
     # servers: [source, arxiv]
     # groups: [staff]               # only these core groups may use it
+
+# context:                          # what the model sees of earlier turns (spec 7.2)
+#   full_turns: 2                   # with tool results in full, the current one included
+#   pinned_tokens: 8000             # sources the model may keep in full; 0: none
+#   chars_per_token: 2.5            # to estimate sizes; lower is more careful
 
 citations:
   links: ["{url}", "https://doi.org/{doi}"]   # over the fields of a document's `source`
