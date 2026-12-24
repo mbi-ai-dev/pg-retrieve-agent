@@ -1,4 +1,4 @@
-"""Who is calling: the core's answer to `/me` for the caller's own token (docs/spec.md 4)."""
+"""Who is calling: the core's answer to `/v1/me` for the caller's own token (docs/spec.md 4)."""
 
 from __future__ import annotations
 

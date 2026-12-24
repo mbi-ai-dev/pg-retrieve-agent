@@ -16,7 +16,7 @@ Modules in `src/pg_retrieve_agent`: `api` (routes), `turn` (one turn as a stream
 events), `tools` (the core's MCP tools: scope, handles), `servers` (further MCP servers,
 and what may leave to external ones), `citations`, `context`
 (what the model sees of earlier turns), `store`
-(PostgreSQL), `identity` (`/me`), `prompt`, `config`, `app` (lifecycle).
+(PostgreSQL), `identity` (`/v1/me`), `prompt`, `config`, `app` (lifecycle).
 
 ## Rules
 

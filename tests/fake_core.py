@@ -1,4 +1,4 @@
-"""A small stand-in for the pg-retrieve service: `/me` and the MCP tools, over HTTP."""
+"""A small stand-in for the pg-retrieve service: `/v1/me` and the MCP tools, over HTTP."""
 
 from __future__ import annotations
 
@@ -125,7 +125,7 @@ class FakeCore:
             user = USERS.get(request.headers.get("authorization", "").removeprefix("Bearer "))
             return JSONResponse(user or {"error": "unauthenticated"}, 200 if user else 401)
 
-        server.custom_route("/me", methods=["GET"])(me)
+        server.custom_route("/v1/me", methods=["GET"])(me)
         return server.streamable_http_app(json_response=True, stateless_http=True)
 
 

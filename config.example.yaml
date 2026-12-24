@@ -11,7 +11,7 @@ database:
 core:
   url: ${PG_RETRIEVE_URL}
   mcp_path: /mcp                    # a full path, not below the one of `url`
-  me_path: /me                      # /v1/me once the core serves its API under /v1
+  me_path: /v1/me                   # /me for core 0.3 and older
 
 models:
   endpoints:
