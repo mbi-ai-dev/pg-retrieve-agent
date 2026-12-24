@@ -156,5 +156,7 @@ def test_health_and_info(start: Start) -> None:
     assert httpx2.get(f"{svc.url}/ready").json() == {"status": "ok", "database": "ok"}
     headers = {"Authorization": "Bearer bob-token"}
     info = httpx2.get(f"{svc.url}/agent/v1/info", headers=headers).json()
-    assert info["agents"] == {"widgets": {"model": "scripted", "collections": ["papers/*"]}}
+    assert info["agents"] == {
+        "widgets": {"model": "scripted", "collections": ["papers/*"], "servers": {}}
+    }
     assert len(info["config_hash"]) == 16

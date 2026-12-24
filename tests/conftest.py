@@ -17,6 +17,7 @@ from typing import Any
 import psycopg
 import pytest
 from fake_core import FakeCore, serve
+from fake_servers import FakeServer, arxiv, source_code
 from openai import OpenAI
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -64,6 +65,20 @@ def core() -> Iterator[FakeCore]:
     fake = FakeCore()
     with serve(fake.app()) as url:
         fake.url = url
+        yield fake
+
+
+@pytest.fixture
+def source() -> Iterator[FakeServer]:
+    fake, app = source_code()
+    with serve(app) as fake.url:
+        yield fake
+
+
+@pytest.fixture
+def papers() -> Iterator[FakeServer]:
+    fake, app = arxiv()
+    with serve(app) as fake.url:
         yield fake
 
 

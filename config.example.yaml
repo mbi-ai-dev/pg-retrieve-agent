@@ -26,12 +26,32 @@ models:
       # extra_body:                 # reasoning off where a model has it on by default
       #   chat_template_kwargs: {enable_thinking: false}
 
+# Further MCP servers as sources (spec 5). An external one receives text the model writes.
+# servers:
+#   source:
+#     url: ${SOURCE_MCP_URL}        # streamable HTTP
+#     scope: internal
+#     rights: open-source
+#     use_instructions: true        # internal servers only
+#     # auth: secret                # or user_token; default none
+#     # token_secret: PGA_SOURCE_TOKEN
+#     tools: [find, get_deck]       # the only tools the model sees
+#     guidance: The final authority on what the software does.
+#   arxiv:
+#     url: ${ARXIV_MCP_URL}
+#     scope: external
+#     timeout_seconds: 60
+#     tools: [search_papers, get_abstract, download_paper]
+#     link: https://arxiv.org/abs/{paper_id}
+#     guidance: Published papers that our collections do not hold. Search ours first.
+
 agents:
   papers:                           # clients see it as a model
     title: Paper assistant
     model: large
     collections: ["papers/*"]       # narrowed further by the user's own rights
     prompt_file: prompts/papers.example.md
+    # servers: [source, arxiv]
     # groups: [staff]               # only these core groups may use it
 
 citations:

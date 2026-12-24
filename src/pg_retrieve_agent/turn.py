@@ -9,6 +9,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncGenerator, Callable
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -41,6 +42,7 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 from pg_retrieve_agent import prompt, tools
 from pg_retrieve_agent.citations import Citer
 from pg_retrieve_agent.config import AgentConfig, Config
+from pg_retrieve_agent.servers import ServerError, Servers
 from pg_retrieve_agent.store import Store, Turn, new_id
 
 log = logging.getLogger("pg_retrieve_agent.turn")
@@ -83,6 +85,8 @@ def error_code(exc: BaseException) -> tuple[str, str]:
         return "server_error", "the model endpoint failed"
     if isinstance(exc, CoreError):
         return "server_error", "the document service failed"
+    if isinstance(exc, ServerError):
+        return "server_error", f"the source {exc} is not available"
     return "server_error", "the turn failed"
 
 
@@ -104,6 +108,7 @@ class Runner:
     response: dict[str, Any]
     instrumentation: InstrumentationSettings
     queue: asyncio.Queue[Event | None] = field(default_factory=asyncio.Queue)
+    _servers: Servers = field(default_factory=Servers)
     _sequence: int = 0
     _calls: dict[str, dict[str, Any]] = field(default_factory=dict)
     _open: dict[int, _Open] = field(default_factory=dict)
@@ -187,16 +192,19 @@ class Runner:
             self.agent.collections, self.turn.book, limits.max_steps, limits.max_tool_calls
         )
         usage = RunUsage()
-        client = tools.http_client(self.config, self.token)
+        client = tools.http_client(self.token, self.config.core.timeout_seconds, traced=True)
         server = tools.core_server(self.config, client)
-        async with client, _entered(server):
-            instructions = prompt.build(self.agent.prompt, await self._collections(server))
+        async with client, _entered(server), AsyncExitStack() as stack:
+            await self._servers.open(stack, self.config, self.agent.servers, self.token)
+            instructions = prompt.build(
+                self.agent.prompt, await self._collections(server), self._servers.items
+            )
             agent = Agent(
                 self.model,
                 deps_type=tools.TurnState,
                 name=self.response["model"],
                 instructions=instructions,
-                toolsets=[tools.core_tools(server)],
+                toolsets=[tools.core_tools(server), *self._servers.toolsets()],
                 capabilities=[Instrumentation(self.instrumentation)],
             )
             result = None
@@ -343,10 +351,11 @@ class Runner:
         self.emit("response.output_item.done", output_index=opened.at, item=opened.item)
 
     def _tool_call(self, name: str, arguments: str, call_id: str) -> None:
+        server, name = self._servers.of(name) or (tools.CORE, name)
         item = {
             "id": new_id("mcp"),
             "type": "mcp_call",
-            "server_label": tools.CORE,
+            "server_label": server,
             "name": name,
             "arguments": arguments,
             "status": "in_progress",

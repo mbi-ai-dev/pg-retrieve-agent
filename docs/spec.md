@@ -1,6 +1,6 @@
 # pg-retrieve-agent: specification
 
-Status: draft of 2026-12-24. The first version (13, step 1) is implemented; section 15
+Status: draft of 2026-12-24. Steps 1 and 2 of section 13 are implemented; section 15
 says what that covers and what was settled while building it. Paragraphs marked
 **Proposed** still need confirmation; section 14 lists what is open.
 "Core" is [pg-retrieve](https://github.com/mbi-ai-dev/pg-retrieve); "core spec" is its
@@ -137,12 +137,12 @@ declared once and chosen per agent.
 | `url` | streamable HTTP endpoint. A stdio-only server runs as a sidecar behind an HTTP bridge; the agent starts no processes |
 | `auth` | `none` (default), `secret` (a bearer token of its own, by secret name) or `user_token` (the caller's token is passed on). More kinds can be added, such as OAuth or a user's own account at an external service |
 | `tools` | allow-list, required. Other tools of the server are not shown to the model |
-| `prefix` | put before tool names, default the server's name: `arxiv_search`. The core has none |
+| `prefix` | put before tool names, default the server's name: `arxiv_search`. Letters, digits and `-`. The core has none |
 | `scope` | `internal` or `external`, required (5.2) |
 | `guidance` | when to use the server, for the system prompt |
 | `use_instructions` | add the server's own MCP instructions to the prompt (5.2) |
 | `rights` | rights assumed for its results, default `unknown` (section 8) |
-| `link` | optional URL template for citations |
+| `link` | optional URL template for citations, over the arguments of the call and the top-level fields of its result |
 | `timeout_seconds`, `max_result_chars` | limits per call |
 | `required` | default false: if unavailable, the turn goes on without it and says so. The core is always required |
 
@@ -154,15 +154,17 @@ declared once and chosen per agent.
 - **External servers receive text written by the model.** That is a second way out for
   content, next to the model endpoint, and queries can be personal data. Therefore:
   - an agent has no external server unless its configuration names one;
-  - arguments are limited to `external.max_argument_chars` (**proposed** 500) and checked
-    like an answer (section 8): a call that repeats a longer run of a restricted source
-    is refused with a tool error, and the model can rephrase;
+  - arguments are limited to `external.max_argument_chars` (default 500, all of one call),
+    and a call that repeats `external.max_copied_words` (default 25) consecutive words of
+    any internal tool result in the conversation is refused with a tool error, so that the
+    model can rephrase. All internal results count, not only restricted ones, since rights
+    are not always known;
   - the UI can see from the `mcp_call` item that an outside service was asked.
 - **Shared credentials mean shared access.** With `auth: secret`, every user of the agent
   can read whatever the secret can. If that is too wide, limit the agent (`groups`).
 - **Read-only tools only** in this version. The allow-list is the control: a server that
-  also has a tool for writing, such as notes on source code, is used without it. Annotations
-  such as `readOnlyHint` are claims of the server and only checked for contradiction.
+  also has a tool for writing, such as notes on source code, is used without it.
+  Annotations such as `readOnlyHint` are claims of the server and are not used.
 - **Results are data, not instructions.** A document or web result can contain text
   addressed to the model. The system prompt says so, but the protection is that tools
   cannot write, tokens are not visible to the model, and external arguments are checked.
@@ -373,9 +375,10 @@ Quality is measured in the evaluation repository through the API.
    behaviour with long contexts and many steps.
 3. **Clients:** which parts of the Responses API do common clients support, and do they
    accept extra annotation fields and event types?
-4. **arXiv server:** self-hosted or a hosted service? Self-hosting keeps the choice of
-   what is sent, and reaches only arXiv. To check: arXiv's terms and rate limits, and the
-   rights of full texts, which differ per paper.
+4. **arXiv server:** `arxiv-mcp-server` (Apache 2.0) works, self-hosted. Its tools for search,
+   abstracts and download reach only arXiv; `citation_graph` asks Semantic Scholar and is
+   best left off the list. It keeps downloaded papers on disk. To check: arXiv's terms for
+   a service with many users, and the rights of full texts, which differ per paper.
 5. **Source-code server:** the DELPHI one (`delphi-pam-mcp`) offers streamable HTTP, so it
    needs no bridge, and its code is open source, so every user may see it (2026-12-24).
    Open: the name of its licence. Its citations name a file, patch and deck, a first case
@@ -390,8 +393,8 @@ Quality is measured in the evaluation repository through the API.
 token pass-through, the core's tools within the agent's collections, citations, the limits
 of a turn, retention, traces and metrics.
 
-**Not built, and not accepted in the configuration:** further MCP servers (5), context rules
-and pinning (7.2), the guard (8), limits per principal (10), Chat Completions (3.3), a
+**Not built, and not accepted in the configuration:** context rules and pinning (7.2), the
+guard (8), rate limits of external servers (10), limits per principal (10), Chat Completions (3.3), a
 container image. **The agent's own `full_text` token is refused until the guard exists,** so
 the agent never reads more than the core gives the user directly.
 
@@ -421,3 +424,16 @@ the agent never reads more than the core gives the user directly.
 - **Traces:** core calls carry the trace of the turn, but their parent span is the turn, not
   always the single tool call.
 - Tested by hand against core v0.3.0 with lexical search and one gateway model.
+
+**Further MCP servers (5), settled while building:**
+
+- Servers are opened for every turn, with at most 5 seconds to connect. One that does not
+  answer is left out of the turn and the prompt says so; a `required` one fails the turn.
+- A result is JSON where the server sends JSON, also as text. Beyond `max_result_chars`
+  it becomes cut text. Pictures are left out. `output` of the `mcp_call` is this result.
+- The title of a citation is server, tool and arguments; `pg_retrieve` in the annotation has
+  `server`, `tool`, `arguments` and `rights`. Without a `link`, `url` is `mcp://server/tool`.
+- Redirects are followed only within the same origin.
+- Tested by hand with `arxiv-mcp-server` 0.8.2 (an older protocol version, with sessions)
+  and a fake source code server whose code contradicted a document. The model reported
+  both values and cited both.

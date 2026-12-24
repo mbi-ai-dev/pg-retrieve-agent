@@ -14,9 +14,17 @@ from dataclasses import dataclass, field
 from typing import Any
 
 SOURCE_FIELDS = (
-    "collection", "doc_id", "title", "version", "chunk_id", "lines", "pages",
-    "heading_path", "rights",
-)  # fmt: skip
+    "collection",
+    "doc_id",
+    "title",
+    "version",
+    "chunk_id",
+    "lines",
+    "pages",
+    "heading_path",
+    "rights",
+)
+OTHER_FIELDS = ("server", "tool", "arguments", "title", "rights")  # fmt: skip
 
 
 @dataclass
@@ -33,7 +41,7 @@ class SourceBook:
     def load(self, handle: int, key: str, data: dict[str, Any]) -> None:
         self.items[handle] = data
         self.keys[key] = handle
-        if data.get("url"):
+        if data.get("url") and data.get("doc_id"):
             self._doc_urls[data["collection"], data["doc_id"]] = data["url"]
 
     def knows(self, doc: tuple[str, str]) -> bool:
@@ -59,19 +67,35 @@ class SourceBook:
             self.new.append(handle)
         return f"s{handle}"
 
+    def add_other(self, key: str, found: Mapping[str, Any], url: str | None) -> str:
+        """The handle of a tool result of another server."""
+        handle = self.keys.get(key)
+        if handle is None:
+            handle = self.next_handle
+            self.next_handle += 1
+            self.items[handle] = {k: found.get(k) for k in OTHER_FIELDS} | {"url": url}
+            self.keys[key] = handle
+            self.new.append(handle)
+        return f"s{handle}"
+
     def annotation(self, handle: int, start: int, end: int) -> dict[str, Any] | None:
         data = self.items.get(handle)
         if data is None:
             return None
-        doc = (data["collection"], data["doc_id"])
-        # without a link, the document's MCP resource URI still names it
-        url = data["url"] or self._doc_urls.get(doc) or f"pg-retrieve://{doc[0]}/{doc[1]}"
+        if data["server"] == "core":
+            doc = (data["collection"], data["doc_id"])
+            # without a link, the document's MCP resource URI still names it
+            url = data["url"] or self._doc_urls.get(doc) or f"pg-retrieve://{doc[0]}/{doc[1]}"
+            title = data["title"] or data["doc_id"]
+        else:
+            url = data["url"] or f"mcp://{data['server']}/{data['tool']}"
+            title = data["title"]
         details = {k: v for k, v in data.items() if k != "url"}
         return {
             "type": "url_citation",
             "start_index": start,
             "end_index": end,
-            "title": data["title"] or data["doc_id"],
+            "title": title,
             "url": url,
             "pg_retrieve": {"handle": f"s{handle}", **details},
         }

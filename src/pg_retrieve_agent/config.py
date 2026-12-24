@@ -115,6 +115,42 @@ class ModelsConfig(Section):
         return self
 
 
+class McpServerConfig(Section):
+    """A further MCP server, a source next to the core."""
+
+    url: str = Field(pattern=r"^https?://")
+    scope: Literal["internal", "external"]
+    tools: list[str] = Field(min_length=1)  # the allow-list; others are not shown
+    auth: Literal["none", "secret", "user_token"] = "none"
+    token_secret: str | None = None
+    prefix: str | None = Field(None, pattern=r"^[a-z][a-z0-9-]*$")  # None: the server's name
+    guidance: str = ""
+    use_instructions: bool = False
+    rights: str | None = None
+    link: str | None = Field(None, pattern=r"^https?://")  # over arguments and result fields
+    timeout_seconds: float = Field(30, gt=0)
+    max_result_chars: int = Field(20000, ge=100)
+    required: bool = False
+
+    @model_validator(mode="after")
+    def _access(self) -> McpServerConfig:
+        if (self.auth == "secret") != (self.token_secret is not None):
+            raise ValueError("token_secret belongs to auth: secret, and is needed there")
+        if self.scope == "external":
+            if self.auth == "user_token":
+                raise ValueError("an external server never gets the user's token")
+            if self.use_instructions:
+                raise ValueError("the instructions of an external server are not used")
+        return self
+
+
+class ExternalConfig(Section):
+    """What may leave in the arguments of an external server's tools."""
+
+    max_argument_chars: int = Field(500, ge=1)
+    max_copied_words: int = Field(25, ge=3)
+
+
 class AgentConfig(Section):
     """One agent, which clients see as a model."""
 
@@ -124,6 +160,7 @@ class AgentConfig(Section):
     collections: list[str] | None = Field(None, min_length=1)  # names or prefix/*; None: all
     groups: list[str] | None = None  # core groups that may use it; None: everyone
     show_reasoning: bool = False
+    servers: list[str] = []  # further MCP servers, next to the core
 
     @field_validator("collections")
     @classmethod
@@ -158,7 +195,10 @@ class TelemetryConfig(Section):
     metrics: bool = True
 
 
-HASHED_SECTIONS = ("models", "agents", "limits", "citations")
+CORE_PREFIXES = ("core", "search", "list", "get", "outline")
+"""Not for other servers, so that no prefixed name looks like a tool of the core."""
+
+HASHED_SECTIONS = ("models", "servers", "external", "agents", "limits", "citations")
 """The sections that can change answers, and so enter the config hash."""
 
 
@@ -170,6 +210,8 @@ class Config(Section):
     database: DatabaseConfig = DatabaseConfig()
     auth: AuthConfig = AuthConfig()
     models: ModelsConfig = ModelsConfig()
+    servers: dict[str, McpServerConfig] = {}
+    external: ExternalConfig = ExternalConfig()
     agents: dict[str, AgentConfig] = Field(min_length=1)
     limits: LimitsConfig = LimitsConfig()
     citations: CitationsConfig = CitationsConfig()
@@ -181,7 +223,19 @@ class Config(Section):
         for name, agent in self.agents.items():
             if agent.model not in self.models.chat:
                 raise ValueError(f"agents.{name}: unknown chat model {agent.model!r}")
+            for server in agent.servers:
+                if server not in self.servers:
+                    raise ValueError(f"agents.{name}: unknown server {server!r}")
+        prefixes = [self.prefix(name) for name in self.servers]
+        for name, prefix in zip(self.servers, prefixes, strict=True):
+            if prefixes.count(prefix) > 1 or prefix in CORE_PREFIXES or name == "core":
+                raise ValueError(f"servers.{name}: the prefix {prefix!r} is taken")
+            if not re.fullmatch(r"[a-z][a-z0-9-]*", prefix):
+                raise ValueError(f"servers.{name}: give a prefix of a-z, 0-9 and -")
         return self
+
+    def prefix(self, server: str) -> str:
+        return self.servers[server].prefix or server
 
     @property
     def config_hash(self) -> str:
@@ -189,6 +243,9 @@ class Config(Section):
         dumped = self.model_dump(mode="json", by_alias=True)
         out = {name: dumped[name] for name in HASHED_SECTIONS}
         out["models"].pop("endpoints")
+        for server in out["servers"].values():
+            server.pop("url")
+            server.pop("token_secret")
         canonical = json.dumps(out, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         return hashlib.sha256(canonical.encode()).hexdigest()[:16]
 
