@@ -122,6 +122,11 @@ _MAYBE = re.compile(r"\[[\s\ds,;]{0,80}$")
 _HANDLE = re.compile(r"\d+")
 
 
+def without_marks(text: str) -> str:
+    """An answer of another turn, whose handles mean nothing in this one."""
+    return re.sub(rf"\s*{_CITATION.pattern}", "", text)
+
+
 @dataclass
 class Citer:
     """Turns the model's text into text plus annotations, piece by piece.

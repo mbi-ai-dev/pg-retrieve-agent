@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
@@ -12,12 +12,21 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from opentelemetry import trace
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, ValidationError
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    UserPromptPart,
+)
 from pydantic_ai.models import Model
 from pydantic_ai.models.instrumented import InstrumentationSettings
 
 import pg_retrieve_agent
 from pg_retrieve_agent import turn as turns
+from pg_retrieve_agent.citations import without_marks
 from pg_retrieve_agent.config import AgentConfig, Config
 from pg_retrieve_agent.errors import ApiError, invalid
 from pg_retrieve_agent.identity import Caller, Identity
@@ -83,11 +92,61 @@ class InputText(Body):
     text: str
 
 
-class InputMessage(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class InputMessage(Body):
     type: Literal["message"] = "message"
     role: Literal["user"]
     content: str | list[InputText]
+    id: str | None = None
+    status: str | None = None
+
+    def text(self) -> str:
+        return _text(self.content)
+
+
+class AnswerText(BaseModel):
+    """Text of an earlier answer; its annotations and other fields are not used."""
+
+    type: Literal["output_text", "input_text"]
+    text: str
+
+
+class Answer(BaseModel):
+    type: Literal["message"] = "message"
+    role: Literal["assistant"]
+    content: str | list[AnswerText]
+
+    def text(self) -> str:
+        return without_marks(_text(self.content))
+
+
+class Unused(BaseModel):
+    """What a client may send back of an earlier turn, but the model is not shown."""
+
+    type: Literal["mcp_call", "mcp_list_tools", "reasoning"]
+
+
+UNUSED = ("mcp_call", "mcp_list_tools", "reasoning")
+
+
+def _text(content: str | Sequence[InputText | AnswerText]) -> str:
+    return content if isinstance(content, str) else "\n".join(c.text for c in content)
+
+
+def _kind(item: Any) -> str:
+    if isinstance(item, dict) and item.get("type") in UNUSED:
+        return "[unused]"
+    if isinstance(item, dict) and item.get("role") == "assistant":
+        return "[answer]"
+    return "[question]"
+
+
+InputItem = Annotated[
+    Annotated[InputMessage, Tag("[question]")]
+    | Annotated[Answer, Tag("[answer]")]
+    | Annotated[Unused, Tag("[unused]")],
+    Discriminator(_kind),
+]
+"""The brackets keep the tags out of error messages, see `_is_branch`."""
 
 
 class ConversationRef(Body):
@@ -96,7 +155,7 @@ class ConversationRef(Body):
 
 class ResponseRequest(Body):
     model: str
-    input: str | list[InputMessage]
+    input: str | list[InputItem]
     stream: bool = False
     store: bool = True
     previous_response_id: str | None = None
@@ -104,14 +163,40 @@ class ResponseRequest(Body):
     metadata: Metadata = {}
     max_output_tokens: int | None = Field(None, ge=16)
 
+    def _asked_from(self) -> int:
+        """Where the question begins: after the last item that is not a user message."""
+        at = len(self.input)
+        while at and isinstance(self.input[at - 1], InputMessage):
+            at -= 1
+        return at
+
+    def has_history(self) -> bool:
+        return not isinstance(self.input, str) and self._asked_from() > 0
+
     def question(self) -> str:
+        """The user messages after the last answer."""
         if isinstance(self.input, str):
             return self.input.strip()
-        texts = [
-            m.content if isinstance(m.content, str) else "\n".join(c.text for c in m.content)
-            for m in self.input
+        asked = self.input[self._asked_from() :]
+        return "\n\n".join(i.text() for i in asked if isinstance(i, InputMessage)).strip()
+
+    def history(self) -> list[ModelMessage]:
+        """The questions and answers before, taking turns and starting with a question."""
+        said: list[tuple[bool, str]] = []
+        for item in self.input[: self._asked_from()]:
+            if not isinstance(item, InputMessage | Answer) or not (text := item.text().strip()):
+                continue
+            asks = isinstance(item, InputMessage)
+            if said and said[-1][0] == asks:
+                said[-1] = (asks, f"{said[-1][1]}\n\n{text}")
+            elif said or asks:
+                said.append((asks, text))
+        return [
+            ModelRequest(parts=[UserPromptPart(text)])
+            if asks
+            else ModelResponse(parts=[TextPart(text)])
+            for asks, text in said
         ]
-        return "\n\n".join(texts).strip()
 
 
 class ConversationRequest(Body):
@@ -128,6 +213,8 @@ async def read[T: Body](request: Request, model: type[T], *, optional: bool = Fa
     if not isinstance(data, dict):
         raise invalid("the body must be a JSON object")
     data = {k: v for k, v in data.items() if v is not None and k not in IGNORED}
+    if data.get("tools") == []:
+        del data["tools"]
     try:
         return model.model_validate(data)
     except ValidationError as exc:
@@ -219,8 +306,16 @@ async def create_response(request: Request, svc: ServiceDep, who: CallerDep) -> 
     conversation = asked.conversation
     if isinstance(conversation, ConversationRef):
         conversation = conversation.id
+    history = asked.has_history()
+    if history and (conversation or asked.previous_response_id):
+        raise invalid(
+            "input: send either the history or what it continues, not both; with conversation"
+            " or previous_response_id only the new question is needed",
+            "input",
+        )
+    store = asked.store and not history
     tokens = min(asked.max_output_tokens or limits.max_output_tokens, limits.max_output_tokens)
-    response = turns.response_object(asked.model, asked.metadata, tokens, store=asked.store)
+    response = turns.response_object(asked.model, asked.metadata, tokens, store=store)
     span = trace.get_current_span().get_span_context()
     turn = await svc.store.begin(
         who.principal,
@@ -232,8 +327,10 @@ async def create_response(request: Request, svc: ServiceDep, who: CallerDep) -> 
         links=svc.config.citations.links,
         config_hash=svc.config.config_hash,
         trace_id=format(span.trace_id, "032x") if span.is_valid else None,
-        store=asked.store,
+        store=store,
     )
+    if history:
+        turn.messages = ModelMessagesTypeAdapter.dump_python(asked.history(), mode="json")
     runner = turns.Runner(
         config=svc.config,
         agent=agent,

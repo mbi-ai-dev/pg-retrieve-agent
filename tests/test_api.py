@@ -14,6 +14,12 @@ import scripts
 
 pytestmark = pytest.mark.db
 
+HISTORY = [
+    {"role": "user", "content": "How heavy is Alpha?"},
+    {"role": "assistant", "content": "12.4 kg [s1]."},
+    {"role": "user", "content": "And Beta?"},
+]
+
 
 def test_tokens_are_checked_by_the_core_and_remembered(start: Start, core: FakeCore) -> None:
     svc = start(scripts.plain)
@@ -128,6 +134,10 @@ def test_unused_conversations_expire(start: Start, conn: psycopg.Connection, sch
         ({"temperature": 1}, "temperature"),
         ({"input": " "}, "input"),
         ({"input": [{"role": "system", "content": "x"}]}, "input.0.role"),
+        ({"input": [{"type": "item_reference", "id": "msg_1"}]}, "input.0.type"),
+        ({"input": [*HISTORY, {"role": "assistant", "content": "Yes."}]}, "input"),
+        ({"input": HISTORY, "previous_response_id": "resp_1"}, "input"),
+        ({"input": HISTORY, "conversation": "conv_1"}, "input"),
         ({"input": "x" * 50001}, "input"),
         ({"conversation": "conv_1", "previous_response_id": "resp_1"}, "conversation"),
         ({"model": "gpt"}, "model"),
