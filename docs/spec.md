@@ -366,6 +366,12 @@ The rules of core spec 15 apply: OpenTelemetry, ids and numbers only, content on
 
 `traceparent` is sent to the core and to `internal` servers, not to `external` ones.
 
+The metric `gen_ai.client.token.usage` counts input and output tokens per model. The agent
+and the core share the model key of their application (16.2), so the model endpoint sees
+one consumer; telemetry tells them apart by `service.name`, and applications by
+`OTEL_RESOURCE_ATTRIBUTES`. As in the core, nothing is exported until an OTLP endpoint is
+set.
+
 ## 13. Order of work
 
 1. **First version (MBI, open papers):** configuration, `/v1/models`, streaming
@@ -491,6 +497,8 @@ As in the core (core spec 16), so that a deployment handles both the same way.
 - Measured on 2026-12-24 with ten conversations at once over short documents: 190 MB when
   idle, 264 MB at most. A request of 512 MiB leaves room for longer documents; the limit
   should be higher, for example 1 GiB.
+- An application (one deployment of core, agent and UI) uses its own resources: the agent
+  takes the same model key as the core, not one of its own (decided 2026-12-24).
 - With several replicas set `database.migrate: check` and run `migrate` as a Job first.
 - On `SIGTERM` the service stops taking requests and gives running turns 10 seconds; what
   they have by then is stored as `incomplete`.
