@@ -396,13 +396,14 @@ class Runner:
             "type": "mcp_call",
             "server_label": server,
             "name": name,
-            "arguments": arguments,
+            "arguments": "",  # they follow in an event of their own (3.2)
             "status": "in_progress",
             "output": None,
             "error": None,
             "approval_request_id": None,
         }
         at = self._add_item(item)
+        item["arguments"] = arguments
         self._calls[call_id] = {"item": item, "at": at}
         where = {"item_id": item["id"], "output_index": at}
         self.emit("response.mcp_call_arguments.done", **where, arguments=arguments)
@@ -468,7 +469,10 @@ def _dump(value: Any) -> str:
 def _usage(usage: RunUsage) -> dict[str, Any]:
     return {
         "input_tokens": usage.input_tokens,
-        "input_tokens_details": {"cached_tokens": usage.cache_read_tokens},
+        "input_tokens_details": {
+            "cached_tokens": usage.cache_read_tokens,
+            "cache_write_tokens": usage.cache_write_tokens,
+        },
         "output_tokens": usage.output_tokens,
         "output_tokens_details": {"reasoning_tokens": usage.details.get("reasoning_tokens", 0)},
         "total_tokens": usage.input_tokens + usage.output_tokens,

@@ -7,7 +7,13 @@ import json
 from collections.abc import AsyncIterator
 from typing import Any
 
-from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    TextPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall
 
 
@@ -96,3 +102,13 @@ async def long_reader(messages: list[ModelMessage], info: AgentInfo) -> AsyncIte
         for part in content.get("parts", [content]):
             if "Gamma" in part["text"]:
                 yield f"It is 17.9 kg [{part['handle']}]."
+
+
+async def echo(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Any]:
+    """Repeats what it was shown."""
+    yield " | ".join(
+        f"{message.kind}: {part.content}"
+        for message in messages
+        for part in message.parts
+        if isinstance(part, UserPromptPart | TextPart)
+    )

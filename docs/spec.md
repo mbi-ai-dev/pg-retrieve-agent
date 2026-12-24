@@ -79,11 +79,28 @@ first question, shortened, is the title until the user changes it.
 
 ### 3.1 Requests
 
-Accepted in `/v1/responses`: `model`, `input` (text, or user messages with text),
+Accepted in `/v1/responses`: `model`, `input` (text, or messages with text),
 `stream`, `previous_response_id` or `conversation` (not both), `store`, `metadata`,
 `max_output_tokens`. A parameter that would change the agent's behaviour and is not
 supported (`tools`, `instructions`, `temperature`, files, images, `background`) is a 400
-that names it, never silently ignored.
+that names it, never silently ignored. An empty `tools` list changes nothing and is accepted,
+since some clients always send it.
+
+**History sent by the client.** Many clients keep the conversation themselves and send all of
+it with every question. When `input` contains more than user messages, it is such a history:
+
+- The user messages after the last answer are the question. There must be one.
+- Of what came before, the model sees the text of the questions and answers. Tool calls,
+  their results and reasoning (`mcp_call`, `mcp_list_tools`, `reasoning`) are accepted but
+  not used, since the client could have changed them; the agent reads again what it needs.
+  Answers before the first question are left out as well.
+- Citation marks are removed from these answers. Their handles belong to another turn and
+  could name a different source in this one.
+- The turn is stateless: nothing is stored, and the response says `store: false`, whatever
+  was asked. Together with `conversation` or `previous_response_id` it is a 400.
+- Other roles (`system`, `developer`) and other items are a 400, as above. An
+  `item_reference` is one of them: such a client should use `previous_response_id`, or send
+  the text.
 
 ### 3.2 Output and events
 
@@ -99,9 +116,14 @@ server's name in the configuration. The stream uses OpenAI's event types:
 - `response.reasoning_text.delta` and `.done`, when the agent's configuration shows
   reasoning.
 
-`output` of an `mcp_call` obeys the rights rule of section 8. Events of our own (guard,
-context) have the prefix `pg_retrieve.` and can be ignored by any client; whether common
-clients do ignore unknown types is to be checked.
+An `mcp_call` is added with empty `arguments`; they follow in
+`response.mcp_call_arguments.done`, as some clients build them only from there.
+
+`output` of an `mcp_call` obeys the rights rule of section 8. **The stream has no event types
+of our own:** the stream helper of OpenAI's JavaScript SDK fails on unknown ones (14). What we
+add goes into fields named `pg_retrieve`, which clients ignore or keep. Should events of our
+own be needed (guard, context), they get the prefix `pg_retrieve.` and are sent only to a
+client that asks for them.
 
 ### 3.3 Chat Completions
 
@@ -400,8 +422,10 @@ Quality is measured in the evaluation repository through the API.
    and citing by handle worked with four chat models of the first planned endpoint, one
    simple question each (2026-12-24). Open: which model, judged on real questions, and
    behaviour with long contexts and many steps.
-3. **Clients:** which parts of the Responses API do common clients support, and do they
-   accept extra annotation fields and event types?
+3. **Clients:** checked on 2026-12-25 with a scripted model: OpenAI's SDKs for Python and
+   JavaScript, its Agents SDK, the Vercel AI SDK, LangChain, pydantic-ai and LiteLLM. All
+   accept the extra annotation fields. What they needed is in 3.1 and 3.2. Open: chat
+   interfaces, which were not run.
 4. **arXiv server:** `arxiv-mcp-server` (Apache 2.0) works, self-hosted. Its tools for search,
    abstracts and download reach only arXiv; `citation_graph` asks Semantic Scholar and is
    best left off the list. It keeps downloaded papers on disk. To check: arXiv's terms for
