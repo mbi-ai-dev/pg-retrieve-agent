@@ -19,6 +19,7 @@ import pytest
 from fake_core import FakeCore, serve
 from fake_servers import FakeServer, arxiv, source_code
 from openai import OpenAI
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from psycopg import sql
@@ -104,9 +105,12 @@ def configuration(core_url: str, schema: str = "agent", **sections: Any) -> Conf
 class Running:
     """A running service."""
 
-    def __init__(self, url: str, spans: InMemorySpanExporter) -> None:
+    def __init__(
+        self, url: str, spans: InMemorySpanExporter, metrics: InMemoryMetricReader
+    ) -> None:
         self.url = url
         self.spans = spans
+        self.metrics = metrics
 
     def client(self, user: str = "alice") -> OpenAI:
         return OpenAI(base_url=f"{self.url}/agent/v1", api_key=f"{user}-token", max_retries=0)
@@ -123,9 +127,15 @@ def start(core: FakeCore, schema: str, test_dsn: str) -> Iterator[Start]:
         def run(script: Script, **sections: Any) -> Running:
             config = configuration(core.url, schema, **sections)
             spans = InMemorySpanExporter()
-            tel = setup_telemetry(config, {}, span_processors=[SimpleSpanProcessor(spans)])
+            metrics = InMemoryMetricReader()
+            tel = setup_telemetry(
+                config,
+                {},
+                span_processors=[SimpleSpanProcessor(spans)],
+                metric_readers=[metrics],
+            )
             model = FunctionModel(stream_function=script)
             app = create_app(config, conninfo=test_dsn, telemetry=tel, models={"large": model})
-            return Running(stack.enter_context(serve(app)), spans)
+            return Running(stack.enter_context(serve(app)), spans, metrics)
 
         yield run

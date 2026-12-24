@@ -41,7 +41,8 @@ scripts/test-image.sh pg-retrieve-agent   # runs it as OpenShift would
 ```
 
 It holds no configuration: mount the YAML file and its prompts, and name the file in
-`PG_RETRIEVE_AGENT_CONFIG`. No image is published yet.
+`PG_RETRIEVE_AGENT_CONFIG`. Releases publish the image as
+`ghcr.io/mbi-ai-dev/pg-retrieve-agent:<version>`; there is no release yet.
 
 ## Development
 

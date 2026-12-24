@@ -86,6 +86,24 @@ def test_the_core_gets_the_callers_token_scope_and_trace(start: Start, core: Fak
     assert "bob-token" not in dumped
 
 
+def test_token_usage_is_a_metric(start: Start) -> None:
+    svc = start(scripts.researcher)
+    response = svc.client().responses.create(model="widgets", input="How heavy is Alpha?")
+    data = svc.metrics.get_metrics_data()
+    assert data is not None
+    (points,) = [
+        metric.data.data_points
+        for resource in data.resource_metrics
+        for scope in resource.scope_metrics
+        for metric in scope.metrics
+        if metric.name == "gen_ai.client.token.usage"
+    ]
+    used = {(p.attributes or {})["gen_ai.token.type"]: p.sum for p in points}  # type: ignore[union-attr]
+    assert response.usage is not None
+    assert used == {"input": response.usage.input_tokens, "output": response.usage.output_tokens}
+    assert used["output"] > 0
+
+
 def test_a_document_read_without_a_search_is_linked(start: Start, core: FakeCore) -> None:
     client = start(scripts.browser).client()
     first = client.responses.create(model="widgets", input="How heavy is Alpha?")
