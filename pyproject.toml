@@ -5,7 +5,19 @@ description = "Agent service on top of pg-retrieve, with an OpenAI-compatible AP
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "fastapi>=0.115",
+    "httpx2>=2.17",
+    "opentelemetry-api>=1.30",
+    "opentelemetry-exporter-otlp-proto-http>=1.30",
+    "opentelemetry-sdk>=1.30",
+    "psycopg-pool>=3.2",
+    "psycopg[binary]>=3.2",
+    "pydantic>=2.12",
+    "pydantic-ai-slim[mcp,openai]>=2.84,<3",
+    "pyyaml>=6",
+    "uvicorn>=0.32",
+]
 
 [project.scripts]
 pg-retrieve-agent = "pg_retrieve_agent.cli:main"
@@ -23,11 +35,14 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "N", "PT"]
 
 [tool.mypy]
 strict = true
+plugins = ["pydantic.mypy"]
 files = ["src", "tests"]
 
 [tool.pytest.ini_options]
+pythonpath = ["tests"]
 testpaths = ["tests"]
 addopts = ["--strict-markers"]
+markers = ["db: needs the test database named by PGA_TEST_DSN"]
 
 [tool.commitizen]
 name = "cz_conventional_commits"
@@ -46,4 +61,5 @@ dev = [
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "ruff>=0.17.5",
+    "types-pyyaml>=6.0.12.20261122",
 ]

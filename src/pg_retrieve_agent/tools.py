@@ -1,0 +1,217 @@
+"""The core's tools as the model sees them (docs/spec.md 5 and 11).
+
+The calls go to the core's MCP server with the caller's own token. This module narrows
+them to the agent's collections, asks for the fields citations need, and puts a source
+handle on everything the model may cite.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+import httpx2
+from opentelemetry.propagate import inject
+from pydantic_ai import RunContext
+from pydantic_ai.exceptions import ToolFailed
+from pydantic_ai.mcp import MCPToolset
+from pydantic_ai.tools import ToolDefinition
+from pydantic_ai.toolsets import AbstractToolset
+
+from pg_retrieve_agent.citations import SourceBook
+from pg_retrieve_agent.config import Config
+
+log = logging.getLogger("pg_retrieve_agent.tools")
+
+CORE = "core"
+"""The `server_label` of the core's tools."""
+
+TOOLS = {
+    "list_collections", "search", "list_documents", "outline", "get_document", "get_chunk",
+}  # fmt: skip
+SCOPED = {"list_collections", "search", "list_documents"}
+"""Tools that take `collections`; the others name one document or chunk."""
+WITH_FIELDS = {"search", "get_chunk"}
+"""Tools that return a document's `source` when asked. Listings do not (core v0.3.0), and
+naming a field there would replace the listing fields of the collection's profile."""
+HIDDEN = {
+    "index", "expand", "expand_hits", "lex_ranker", "leg_weights", "protect", "explain",
+}  # fmt: skip
+"""Parameters for the evaluation, not for a model."""
+NOISE = {"scores", "ranks", "index", "part", "fingerprint"}
+
+
+@dataclass
+class TurnState:
+    """What the tools of one turn share with the engine."""
+
+    collections: Sequence[str] | None
+    book: SourceBook
+    max_steps: int
+    max_tool_calls: int
+    raw: dict[str, Any] = field(default_factory=dict)  # results as received, by call id
+    limited: str | None = None  # why the model had to answer without tools
+
+
+CallTool = Callable[..., Awaitable[Any]]
+
+
+async def process(
+    ctx: RunContext[TurnState], call: CallTool, name: str, args: dict[str, Any]
+) -> Any:
+    """One tool call: scope on the way in, scope and handles on the way out."""
+    state = ctx.deps
+    args = {k: v for k, v in args.items() if k not in HIDDEN}
+    if name in SCOPED:
+        args = scoped(args, state.collections)
+    if name in WITH_FIELDS:
+        args = {**args, "fields": sorted({*(args.get("fields") or []), "source"})}
+    result = as_object(await call(name, args))
+    if name not in SCOPED and not allowed(state.collections, str(result.get("collection"))):
+        raise ToolFailed("not_found: no such document in the collections of this agent")
+    if ctx.tool_call_id:
+        state.raw[ctx.tool_call_id] = result
+    if name == "get_document":
+        await find_source(call, result, state.book)
+    return for_model(name, result, state.book)
+
+
+async def find_source(call: CallTool, read: dict[str, Any], book: SourceBook) -> None:
+    """The link of a document that was opened without a search.
+
+    `get_document` does not return `source`, but any chunk of the document does. Asked once
+    per document; without an answer the citation still names the document.
+    """
+    doc = (str(read.get("collection")), str(read.get("doc_id")))
+    if book.knows(doc):
+        return
+    where = {"doc_id": doc[1], "collection": doc[0]}
+    try:
+        outline = as_object(await call("outline", where))
+        chunk = _first_chunk(outline.get("sections") or [])
+        if chunk is None:
+            return
+        args = {"chunk_id": chunk, "fields": ["source"], "text": "snippet"}
+        found = as_object(await call("get_chunk", args))
+    except Exception as exc:  # the read itself succeeded
+        log.info("no source for a citation", extra={"error": type(exc).__name__})
+        return
+    book.learn(doc, (found.get("fields") or {}).get("source"))
+
+
+def _first_chunk(sections: Sequence[dict[str, Any]]) -> str | None:
+    for section in sections:
+        if section.get("chunks"):
+            return str(section["chunks"][0])
+        if below := _first_chunk(section.get("children") or []):
+            return below
+    return None
+
+
+def as_object(result: Any) -> dict[str, Any]:
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except ValueError:
+            result = None
+    if not isinstance(result, dict):
+        raise ToolFailed("the document service sent an unexpected result")
+    return result
+
+
+def allowed(patterns: Sequence[str] | None, name: str) -> bool:
+    """Whether a collection, or a whole `prefix/*`, lies within the agent's patterns."""
+    return patterns is None or any(
+        name == p or (p.endswith("/*") and name.startswith(p[:-1])) for p in patterns
+    )
+
+
+def scoped(args: dict[str, Any], patterns: Sequence[str] | None) -> dict[str, Any]:
+    asked = args.get("collections")
+    if patterns is None:
+        return args
+    if not asked:
+        return {**args, "collections": list(patterns)}
+    if not isinstance(asked, list) or not all(allowed(patterns, str(a)) for a in asked):
+        raise ToolFailed(f"invalid: collections must lie within {', '.join(patterns)}")
+    return args
+
+
+def for_model(name: str, result: dict[str, Any], book: SourceBook) -> dict[str, Any]:
+    """The result with handles, without what only an evaluation needs."""
+    if name == "search":
+        return {"hits": [_cited(h, book) for h in result.get("hits", [])]}
+    if name == "list_documents":
+        out = {k: v for k, v in result.items() if k != "documents"}
+        return {**out, "documents": [_cited(d, book) for d in result.get("documents", [])]}
+    if name in ("outline", "get_document", "get_chunk"):
+        return _cited(result, book)
+    return result
+
+
+def _cited(found: dict[str, Any], book: SourceBook) -> dict[str, Any]:
+    fields = dict(found.get("fields") or {})
+    source = fields.pop("source", None)
+    doc = f"{found.get('collection')}\n{found.get('doc_id')}"
+    if found.get("chunk_id"):
+        key = f"chunk\n{found['chunk_id']}"
+    elif found.get("text") is not None and found.get("lines"):
+        first, last = found["lines"]
+        key = f"lines\n{doc}\n{found.get('version')}\n{first}-{last}"
+    else:
+        key = f"document\n{doc}"
+    out = {k: v for k, v in found.items() if k not in NOISE and k != "fields"}
+    if fields:
+        out["fields"] = fields
+    return {"handle": book.add(key, found, source), **out}
+
+
+async def offer(ctx: RunContext[TurnState], tools: list[ToolDefinition]) -> list[ToolDefinition]:
+    """The tools for the next model call; none when a limit is reached, so it must answer."""
+    state = ctx.deps
+    if ctx.run_step > state.max_steps:
+        state.limited = "max_steps"
+    elif ctx.usage.tool_calls >= state.max_tool_calls:
+        state.limited = "max_tool_calls"
+    if state.limited:
+        return []
+    return [_without_hidden(t) for t in tools if t.name in TOOLS]
+
+
+def _without_hidden(tool: ToolDefinition) -> ToolDefinition:
+    schema = tool.parameters_json_schema
+    properties = {k: v for k, v in schema.get("properties", {}).items() if k not in HIDDEN}
+    return replace(tool, parameters_json_schema={**schema, "properties": properties})
+
+
+async def _trace(request: httpx2.Request) -> None:
+    inject(request.headers)
+
+
+def http_client(config: Config, token: str) -> httpx2.AsyncClient:
+    """A client for one turn, so that no token outlives it. Redirects are not followed."""
+    return httpx2.AsyncClient(
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=config.core.timeout_seconds,
+        event_hooks={"request": [_trace]},
+    )
+
+
+def core_server(config: Config, client: httpx2.AsyncClient) -> MCPToolset[TurnState]:
+    return MCPToolset(
+        config.core.mcp_url,
+        id=CORE,
+        http_client=client,
+        process_tool_call=process,
+        tool_error_behavior="failed",
+        prefer_tasks=False,
+        init_timeout=config.core.timeout_seconds,
+        read_timeout=config.core.timeout_seconds,
+    )
+
+
+def core_tools(server: MCPToolset[TurnState]) -> AbstractToolset[TurnState]:
+    return server.prepared(offer)

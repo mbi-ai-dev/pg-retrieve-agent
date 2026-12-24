@@ -1,0 +1,41 @@
+# Example configuration (docs/spec.md 11). Copy, adapt, and point PG_RETRIEVE_AGENT_CONFIG
+# at it. The database connection comes from the libpq variables (PGHOST, PGUSER, ...).
+
+server:
+  path_prefix: ""                   # /agent serves /agent/v1/responses
+
+database:
+  schema: agent
+  migrate: check                    # production: `pg-retrieve-agent migrate` first
+
+core:
+  url: ${PG_RETRIEVE_URL}
+  mcp_path: /mcp                    # a full path, not below the one of `url`
+  me_path: /me                      # /v1/me once the core serves its API under /v1
+
+models:
+  endpoints:
+    main:
+      base_url: ${MODEL_BASE_URL}   # with /v1
+      api_key_secret: PGA_MODEL_API_KEY
+  chat:
+    large:
+      endpoint: main
+      model: ${CHAT_MODEL}
+      temperature: 0
+      # extra_body:                 # reasoning off where a model has it on by default
+      #   chat_template_kwargs: {enable_thinking: false}
+
+agents:
+  papers:                           # clients see it as a model
+    title: Paper assistant
+    model: large
+    collections: ["papers/*"]       # narrowed further by the user's own rights
+    prompt_file: prompts/papers.example.md
+    # groups: [staff]               # only these core groups may use it
+
+citations:
+  links: ["{url}", "https://doi.org/{doi}"]   # over the fields of a document's `source`
+
+conversations:
+  retention_days: 90                # after the last turn; 0 keeps them
