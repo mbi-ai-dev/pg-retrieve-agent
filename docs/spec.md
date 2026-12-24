@@ -431,9 +431,16 @@ Quality is measured in the evaluation repository through the API.
    best left off the list. It keeps downloaded papers on disk. To check: arXiv's terms for
    a service with many users, and the rights of full texts, which differ per paper.
 5. **Source-code server:** the DELPHI one (`delphi-pam-mcp`) offers streamable HTTP, so it
-   needs no bridge, and its code is open source, so every user may see it (2026-12-24).
-   Open: the name of its licence. Its citations name a file, patch and deck, a first case
-   for an adapter (6).
+   needs no bridge. Every user may see what it serves, so `rights: open-source` fits the
+   whole server (2026-12-24):
+   - DELPHI's own code is GPL-3.0-or-later and its data files are CC0-1.0, as the SPDX
+     headers and `REUSE.toml` files of the release say.
+   - Of CERNLIB it has only definitions from the manual. CERN put CERNLIB under the GPL
+     without naming a version. That this includes the manual is our reading: the
+     conditions speak of "software and documentation".
+
+   Open: its citations name a file, patch and deck, a first case for an adapter (6), which
+   should also name the licence.
 6. **External servers** stay a matter of configuration (decided 2026-12-24). Left for when
    a deployment wants one: sign-in at external services, and whether users are told or can
    switch them off.
