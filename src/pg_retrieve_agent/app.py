@@ -73,6 +73,9 @@ def create_app(
     """
     tel = telemetry or setup_telemetry(config)
     chat = models if models is not None else build_models(config)
+    for server in config.servers.values():  # a missing secret stops the service here
+        if server.token_secret:
+            read_secret(server.token_secret)
     instrumentation = InstrumentationSettings(
         tracer_provider=tel.tracer_provider,
         meter_provider=tel.meter_provider,

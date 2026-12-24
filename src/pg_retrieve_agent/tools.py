@@ -17,7 +17,7 @@ import httpx2
 from opentelemetry.propagate import inject
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ToolFailed
-from pydantic_ai.mcp import MCPToolset
+from pydantic_ai.mcp import MCPToolset, ProcessToolCallback
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset
 
@@ -41,6 +41,8 @@ HIDDEN = {
     "index", "expand", "expand_hits", "lex_ranker", "leg_weights", "protect", "explain",
 }  # fmt: skip
 """Parameters for the evaluation, not for a model."""
+CONNECT_S = 5.0
+"""A server that does not answer must not hold up every turn."""
 NOISE = {"scores", "ranks", "index", "part", "fingerprint"}
 
 
@@ -169,14 +171,18 @@ def _cited(found: dict[str, Any], book: SourceBook) -> dict[str, Any]:
     return {"handle": book.add(key, found, source), **out}
 
 
-async def offer(ctx: RunContext[TurnState], tools: list[ToolDefinition]) -> list[ToolDefinition]:
-    """The tools for the next model call; none when a limit is reached, so it must answer."""
+def limit_reached(ctx: RunContext[TurnState]) -> bool:
     state = ctx.deps
     if ctx.run_step > state.max_steps:
         state.limited = "max_steps"
     elif ctx.usage.tool_calls >= state.max_tool_calls:
         state.limited = "max_tool_calls"
-    if state.limited:
+    return state.limited is not None
+
+
+async def offer(ctx: RunContext[TurnState], tools: list[ToolDefinition]) -> list[ToolDefinition]:
+    """The tools for the next model call; none when a limit is reached, so it must answer."""
+    if limit_reached(ctx):
         return []
     return [_without_hidden(t) for t in tools if t.name in TOOLS]
 
@@ -191,26 +197,42 @@ async def _trace(request: httpx2.Request) -> None:
     inject(request.headers)
 
 
-def http_client(config: Config, token: str) -> httpx2.AsyncClient:
-    """A client for one turn, so that no token outlives it. Redirects are not followed."""
+async def _same_origin(response: httpx2.Response) -> None:
+    """The MCP client follows redirects; tokens and queries must not reach another host."""
+    if response.has_redirect_location:
+        here = response.request.url
+        there = here.join(response.headers["location"])
+        if (there.scheme, there.host, there.port) != (here.scheme, here.host, here.port):
+            raise httpx2.RequestError("redirect to another origin", request=response.request)
+
+
+def http_client(token: str | None, timeout: float, *, traced: bool) -> httpx2.AsyncClient:
+    """A client for one turn, so that no token outlives it."""
     return httpx2.AsyncClient(
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=config.core.timeout_seconds,
-        event_hooks={"request": [_trace]},
+        headers={"Authorization": f"Bearer {token}"} if token else {},
+        timeout=timeout,
+        event_hooks={"request": [_trace] if traced else [], "response": [_same_origin]},
     )
 
 
-def core_server(config: Config, client: httpx2.AsyncClient) -> MCPToolset[TurnState]:
+def mcp_toolset(
+    name: str, url: str, client: httpx2.AsyncClient, timeout: float, process: ProcessToolCallback
+) -> MCPToolset[TurnState]:
     return MCPToolset(
-        config.core.mcp_url,
-        id=CORE,
+        url,
+        id=name,
         http_client=client,
         process_tool_call=process,
         tool_error_behavior="failed",
         prefer_tasks=False,
-        init_timeout=config.core.timeout_seconds,
-        read_timeout=config.core.timeout_seconds,
+        init_timeout=min(timeout, CONNECT_S),
+        read_timeout=timeout,
     )
+
+
+def core_server(config: Config, client: httpx2.AsyncClient) -> MCPToolset[TurnState]:
+    core = config.core
+    return mcp_toolset(CORE, core.mcp_url, client, core.timeout_seconds, process)
 
 
 def core_tools(server: MCPToolset[TurnState]) -> AbstractToolset[TurnState]:

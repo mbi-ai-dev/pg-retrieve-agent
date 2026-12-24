@@ -13,7 +13,8 @@ Status: the first version is implemented (spec section 15 says what is built and
 not). The agent's own `full_text` token must stay refused until the output guard exists.
 
 Modules in `src/pg_retrieve_agent`: `api` (routes), `turn` (one turn as a stream of
-events), `tools` (the core's MCP tools: scope, handles), `citations`, `store`
+events), `tools` (the core's MCP tools: scope, handles), `servers` (further MCP servers,
+and what may leave to external ones), `citations`, `store`
 (PostgreSQL), `identity` (`/me`), `prompt`, `config`, `app` (lifecycle).
 
 ## Rules

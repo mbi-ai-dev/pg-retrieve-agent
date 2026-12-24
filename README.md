@@ -2,7 +2,8 @@
 
 An agent service on top of [pg-retrieve](https://github.com/mbi-ai-dev/pg-retrieve). It
 answers questions from document collections with citations and offers an
-OpenAI-compatible API. Further MCP servers as sources are planned.
+OpenAI-compatible API. Further MCP servers, such as one for source code or for arXiv, can
+be added as sources.
 
 **Status:** first version, not released. The specification is in
 [docs/spec.md](docs/spec.md); its section 15 says what is built.

@@ -188,7 +188,11 @@ async def info(svc: ServiceDep, who: CallerDep) -> dict[str, Any]:
         "version": pg_retrieve_agent.__version__,
         "config_hash": svc.config.config_hash,
         "agents": {
-            n: {"model": chat[a.model].model, "collections": a.collections}
+            n: {
+                "model": chat[a.model].model,
+                "collections": a.collections,
+                "servers": {s: svc.config.servers[s].scope for s in a.servers},
+            }
             for n, a in svc.config.agents.items()
             if may_use(a, who)
         },

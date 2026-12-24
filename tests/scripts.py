@@ -24,10 +24,9 @@ def returns(messages: list[ModelMessage]) -> list[ToolReturnPart]:
     return out
 
 
-def call(at: int, name: str, **args: Any) -> dict[int, DeltaToolCall]:
-    return {
-        at: DeltaToolCall(name=name, json_args=json.dumps(args), tool_call_id=f"call-{name}-{at}")
-    }
+def call(at: int, tool: str, /, **args: Any) -> dict[int, DeltaToolCall]:
+    call_id = f"call-{tool}-{at}"
+    return {at: DeltaToolCall(name=tool, json_args=json.dumps(args), tool_call_id=call_id)}
 
 
 async def researcher(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Any]:
