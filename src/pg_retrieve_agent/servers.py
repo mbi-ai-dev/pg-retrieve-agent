@@ -56,6 +56,10 @@ class Server:
         if self.spec.scope == "external":
             check_arguments(args, self._inside(ctx.messages), self.external)
         result = plain(await call(name, args))
+        url = None
+        if self.spec.link:
+            known = {**(result if isinstance(result, dict) else {}), **args}
+            url = link([self.spec.link], known)
         text = result if isinstance(result, str) else dump(result)
         cut = len(text) > self.spec.max_result_chars
         if cut:
@@ -70,8 +74,6 @@ class Server:
             "title": f"{self.name}: {name} {shown}".strip()[:TITLE_CHARS],
             "rights": self.spec.rights,
         }
-        known = {**(result if isinstance(result, dict) else {}), **args}
-        url = link([self.spec.link], known) if self.spec.link else None
         key = f"tool\n{self.name}\n{name}\n{dump(args)}"
         out: dict[str, Any] = {"handle": ctx.deps.book.add_other(key, found, url), "result": result}
         if cut:
