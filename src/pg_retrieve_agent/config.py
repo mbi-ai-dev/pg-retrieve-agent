@@ -179,7 +179,8 @@ class LimitsConfig(Section):
     max_tool_calls: int = Field(40, ge=1)
     max_output_tokens: int = Field(8192, ge=1)  # of one model call
     turn_seconds: float = Field(300, gt=0)
-    max_input_chars: int = Field(50000, ge=1)
+    max_input_chars: int = Field(50000, ge=1)  # of the question
+    max_request_bytes: int = Field(4_000_000, ge=1)  # of a body, with a history in it
 
 
 class ContextConfig(Section):

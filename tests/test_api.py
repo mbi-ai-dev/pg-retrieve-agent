@@ -170,3 +170,14 @@ def test_health_and_info(start: Start) -> None:
         "widgets": {"model": "scripted", "collections": ["papers/*"], "servers": {}}
     }
     assert len(info["config_hash"]) == 16
+
+
+def test_a_body_that_is_too_long_is_refused(start: Start) -> None:
+    svc = start(scripts.plain, limits={"max_request_bytes": 2000})
+    headers = {"Authorization": "Bearer alice-token"}
+    url = f"{svc.url}/agent/v1/responses"
+    history = [{**HISTORY[0], "content": "x" * 3000}, *HISTORY[1:]]
+    r = httpx2.post(url, json={"model": "widgets", "input": history}, headers=headers)
+    assert (r.status_code, r.json()["error"]["code"]) == (413, "request_too_large")
+    r = httpx2.post(url, json={"model": "widgets", "input": HISTORY}, headers=headers)
+    assert r.status_code == 200

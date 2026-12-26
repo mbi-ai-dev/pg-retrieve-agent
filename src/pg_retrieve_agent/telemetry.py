@@ -12,7 +12,8 @@ import json
 import logging
 import os
 import sys
-from collections.abc import Mapping
+import traceback
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -108,6 +109,10 @@ _STANDARD = set(vars(logging.makeLogRecord({}))) | {"color_message"}  # uvicorn'
 class JsonFormatter(logging.Formatter):
     """One JSON object per line, with the ids of the current span."""
 
+    def __init__(self, *, messages: bool = False) -> None:
+        super().__init__()
+        self.messages = messages  # of exceptions, which may quote content
+
     def format(self, record: logging.LogRecord) -> str:
         out: dict[str, Any] = {
             "time": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds"),
@@ -123,8 +128,27 @@ class JsonFormatter(logging.Formatter):
             if key not in _STANDARD and not key.startswith("_"):
                 out[key] = value
         if record.exc_info:
-            out["exception"] = self.formatException(record.exc_info)
+            exc = record.exc_info[1]
+            if self.messages or exc is None:
+                out["exception"] = self.formatException(record.exc_info)
+            else:
+                out["exception"] = "".join(_stack(exc))
         return json.dumps(out, default=str, ensure_ascii=False)
+
+
+def _stack(exc: BaseException) -> Iterator[str]:
+    """An exception and what led to it: types, status codes and stacks, no messages."""
+    cause = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+    if cause is not None:
+        yield from _stack(cause)
+        yield "\nwhich led to\n\n"
+    yield from traceback.format_tb(exc.__traceback__)
+    status = getattr(exc, "status_code", None)
+    yield type(exc).__qualname__ + (f" (status {status})" if isinstance(status, int) else "") + "\n"
+    if isinstance(exc, BaseExceptionGroup):
+        for inner in exc.exceptions:
+            yield "\nwith\n\n"
+            yield from _stack(inner)
 
 
 class TextFormatter(logging.Formatter):
@@ -153,8 +177,14 @@ def setup_logging(config: Config) -> None:
         if getattr(handler, "_pg_retrieve_agent", False):
             root.removeHandler(handler)
     stream = _StdoutHandler()
-    stream.setFormatter(JsonFormatter() if config.server.log_format == "json" else TextFormatter())
+    as_json = config.server.log_format == "json"
+    stream.setFormatter(
+        JsonFormatter(messages=config.telemetry.capture_content) if as_json else TextFormatter()
+    )
     stream._pg_retrieve_agent = True  # type: ignore[attr-defined]
     root.addHandler(stream)
-    root.setLevel(config.server.log_level.upper())
-    logging.getLogger("httpx2").setLevel(logging.WARNING)  # a line per request otherwise
+    # libraries write whole messages at `debug`, and a line per request at `info`
+    level = logging.getLevelNamesMapping()[config.server.log_level.upper()]
+    root.setLevel(max(level, logging.WARNING))
+    logging.getLogger("pg_retrieve_agent").setLevel(level)
+    logging.getLogger("uvicorn").setLevel(max(level, logging.INFO))

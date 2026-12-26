@@ -84,8 +84,13 @@ class Server:
             for part in message.parts if isinstance(message, ModelRequest) else ():
                 if not isinstance(part, ToolReturnPart):
                     continue
-                if part.tool_name.partition("_")[0] not in self.outside:
-                    yield from strings(part.content)
+                if part.tool_name.partition("_")[0] in self.outside:
+                    continue
+                content: Any = part.content
+                yield "\n".join(strings(content))
+                if isinstance(content, dict) and "parts" in content:
+                    # one passage over several pages, without what stands between them
+                    yield "\n".join(p["text"] for p in content["parts"])
 
     async def offer(
         self, ctx: RunContext[TurnState], tools: list[ToolDefinition]
@@ -161,7 +166,7 @@ def check_arguments(args: dict[str, Any], inside: Iterable[str], limits: Externa
             f"{limits.max_argument_chars} characters; use a short query"
         )
     n = limits.max_copied_words
-    given = {run for text in strings(args) for run in runs(text, n)}
+    given = set(runs("\n".join(strings(args)), n))  # together: a passage may be divided
     if given and any(not given.isdisjoint(runs(text, n)) for text in inside):
         raise ToolFailed(
             "refused: the arguments repeat a passage of an internal document, and this "

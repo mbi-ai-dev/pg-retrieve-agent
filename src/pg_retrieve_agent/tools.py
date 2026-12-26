@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 import httpx2
-from opentelemetry.propagate import inject
+from opentelemetry.propagate import get_global_textmap, inject
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.mcp import MCPToolset, ProcessToolCallback
@@ -270,9 +270,41 @@ async def _same_origin(response: httpx2.Response) -> None:
             raise httpx2.RequestError("redirect to another origin", request=response.request)
 
 
+class _NoTrace(httpx2.AsyncClient):
+    """Sends no trace context. The MCP library writes it into `_meta` of its messages."""
+
+    async def send(self, request: httpx2.Request, **options: Any) -> httpx2.Response:
+        body = await request.aread()
+        if body and (stripped := _without_trace(body)) != body:
+            headers = {k: v for k, v in request.headers.items() if k != "content-length"}
+            request = httpx2.Request(
+                request.method,
+                request.url,
+                headers=headers,
+                content=stripped,
+                extensions=request.extensions,
+            )
+        return await super().send(request, **options)
+
+
+def _without_trace(body: bytes) -> bytes:
+    message = json.loads(body)
+    names = {"traceparent", "tracestate", "baggage", *get_global_textmap().fields}
+    found = False
+    for one in message if isinstance(message, list) else [message]:
+        params = one.get("params") if isinstance(one, dict) else None
+        meta = params.get("_meta") if isinstance(params, dict) else None
+        if not isinstance(meta, dict):
+            continue
+        for name in names & set(meta):
+            del meta[name]
+            found = True
+    return json.dumps(message, ensure_ascii=False).encode() if found else body
+
+
 def http_client(token: str | None, timeout: float, *, traced: bool) -> httpx2.AsyncClient:
     """A client for one turn, so that no token outlives it."""
-    return httpx2.AsyncClient(
+    return (httpx2.AsyncClient if traced else _NoTrace)(
         headers={"Authorization": f"Bearer {token}"} if token else {},
         timeout=timeout,
         event_hooks={"request": [_trace] if traced else [], "response": [_same_origin]},

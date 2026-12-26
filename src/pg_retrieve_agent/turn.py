@@ -45,6 +45,7 @@ from pg_retrieve_agent.config import AgentConfig, Config
 from pg_retrieve_agent.context import (
     AGENT,
     OWN_TOOLS,
+    Access,
     ContextError,
     ContextModel,
     own_tools,
@@ -206,14 +207,16 @@ class Runner:
         server = tools.core_server(self.config, client)
         async with client, _entered(server), AsyncExitStack() as stack:
             await self._servers.open(stack, self.config, self.agent.servers, self.token)
-            instructions = prompt.build(
-                self.agent.prompt, await self._collections(server), self._servers.items
-            )
+            collections = await self._collections(server)
+            instructions = prompt.build(self.agent.prompt, collections, self._servers.items)
+            access = Access({c["name"] for c in collections}, set(self.agent.servers))
             model = ContextModel(
                 self.model,
                 self.config.context,
                 self.config.models.chat[self.agent.model].context_tokens,
                 self.response["max_output_tokens"],
+                access,
+                access.closed(self.turn.book.items),  # of earlier turns; new ones are checked
             )
             agent = Agent(
                 model,
@@ -268,7 +271,7 @@ class Runner:
         report = model.view.report()
         self.response["pg_retrieve"] = {"context": report}
         span = trace.get_current_span()
-        for name in ("shortened", "too_long", "dropped_turns"):
+        for name in ("shortened", "too_long", "no_access", "dropped_turns"):
             if report[name]:
                 span.add_event(f"context.{name}", {"pg_retrieve_agent.count": report[name]})
 

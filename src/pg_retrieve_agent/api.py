@@ -205,7 +205,12 @@ class ConversationRequest(Body):
 
 async def read[T: Body](request: Request, model: type[T], *, optional: bool = False) -> T:
     """Parse a body; the first problem is reported by name, as OpenAI does."""
-    raw = await request.body()
+    limit = request.app.state.service.config.limits.max_request_bytes
+    raw = bytearray()
+    async for piece in request.stream():
+        raw += piece
+        if len(raw) > limit:
+            raise ApiError(413, "request_too_large", f"the body is longer than {limit} bytes")
     try:
         data = json.loads(raw) if raw or not optional else {}
     except ValueError as exc:
