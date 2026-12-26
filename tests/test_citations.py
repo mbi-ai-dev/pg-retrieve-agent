@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import time
+
 import pytest
 
-from pg_retrieve_agent.citations import Citer, SourceBook, link
+from pg_retrieve_agent.citations import Citer, SourceBook, link, without_marks
 
 DOC = {"collection": "papers", "doc_id": "a", "title": "A", "pages": [3, 4]}
 
@@ -51,3 +53,11 @@ def test_link_templates() -> None:
     assert link(templates, {"url": "javascript:alert(1)"}) is None
     assert link(templates, {"path": "x"}) is None
     assert link(templates, None) is None
+
+
+def test_marks_are_removed_in_linear_time() -> None:
+    assert without_marks("One [s1]. Both  [s1, s2][s3], x[0]\n\n[s4] end") == "One. Both, x[0] end"
+    began = time.perf_counter()
+    for text in (" " * 300_000 + "x", "[s1" + " " * 300_000, "[ " * 150_000):
+        assert without_marks(text) == text
+    assert time.perf_counter() - began < 5  # quadratic, it takes minutes

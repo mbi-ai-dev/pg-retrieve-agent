@@ -8,19 +8,30 @@ from typing import Any
 
 import pytest
 from conftest import Start, configuration
-from fake_core import CHUNKS
+from fake_core import CHUNKS, FakeCore
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
     TextPart,
+    ThinkingPart,
     ToolReturnPart,
     UserPromptPart,
 )
 from pydantic_ai.models.function import AgentInfo
 
 import scripts
-from pg_retrieve_agent.context import DROPPED, SHORTENED, TOO_LONG, ContextError, View, _size, fit
+from pg_retrieve_agent.context import (
+    DROPPED,
+    NO_ACCESS,
+    SHORTENED,
+    TOO_LONG,
+    Access,
+    ContextError,
+    View,
+    _size,
+    fit,
+)
 
 LONG = "The widget was weighed again. " * 20
 
@@ -179,6 +190,10 @@ async def reader(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator
     done = scripts.returns(messages)
     if question in ("read", "pin") and not done:
         yield scripts.call(0, "get_chunk", chunk_id="c-alpha")
+    elif question in ("plans", "pin plans") and not done:
+        yield scripts.call(0, "get_chunk", chunk_id="c-secret")
+    elif question == "pin plans" and len(done) == 1:
+        yield scripts.call(0, "pin", handle="s1")
     elif question == "pin" and len(done) == 1:
         yield scripts.call(0, "pin", handle="[s1]")
     else:
@@ -250,3 +265,63 @@ def test_a_turn_that_cannot_fit_fails(start: Start) -> None:
     assert response.status == "failed"
     assert response.error is not None
     assert response.error.code == "context_length_exceeded"  # type: ignore[comparison-overlap]
+
+
+def seen(response: Any) -> list[bool]:
+    return list(json.loads(response.output_text))
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("question", ["plans", "pin plans"])
+def test_another_agent_does_not_see_what_it_may_not_read(start: Start, question: str) -> None:
+    client = start(reader).client()
+    first = client.responses.create(model="staff-only", input=question)
+    assert seen(first)[0] is True
+    other = client.responses.create(model="widgets", input="hi", previous_response_id=first.id)
+    assert seen(other)[0] is False
+    assert other.model_extra["pg_retrieve"]["context"]["no_access"] == 1  # type: ignore[index]
+    back = client.responses.create(model="staff-only", input="hi", previous_response_id=other.id)
+    assert seen(back)[0] is True  # the record is whole
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("question", ["read", "pin"])
+def test_lost_access_hides_stored_text(start: Start, core: FakeCore, question: str) -> None:
+    client = start(reader).client()
+    first = client.responses.create(model="widgets", input=question)
+    assert seen(first)[0] is True
+    core.readable.discard("papers/widgets")
+    after = client.responses.create(model="widgets", input="hi", previous_response_id=first.id)
+    assert seen(after)[0] is False
+
+
+def test_what_is_closed_is_hidden_and_nothing_else() -> None:
+    items = {
+        1: {"server": "core", "collection": "a"},
+        2: {"server": "core", "collection": "b"},
+        3: {"server": "code"},
+        4: {"server": "wiki"},
+    }
+    access = Access({"a"}, {"code"})
+    closed = access.closed(items)
+    assert closed == {"s2", "s4"}
+    listed = {"collections": [{"name": "a"}, {"name": "b", "description": "secret"}]}
+    results = [{"hits": [chunk(1), chunk(2)]}, chunk(2, "short"), {"handle": "s3", "result": "x"}]
+    record = turn(1, *results, {"handle": "s4", "result": "secret"}, listed)
+    record[1] = ModelResponse(parts=[ThinkingPart("It says ..."), TextPart("I look.")])
+    messages, count = access.hide(record, closed)
+    hits, short, code, wiki, collections = contents(View(messages))
+    assert ["text" in h for h in hits["hits"]] == [True, False]
+    assert short == {
+        "handle": "s2",
+        "doc_id": "d",
+        "title": "T",
+        "chunk_id": "c2",
+        "note": NO_ACCESS,
+    }
+    assert code == {"handle": "s3", "result": "x"}
+    assert wiki == {"handle": "s4", "note": NO_ACCESS}
+    assert collections == {"collections": [{"name": "a"}]}
+    assert count == 4
+    assert messages[1].parts == [TextPart("I look.")]  # reasoning may quote
+    assert access.hide(record, set())[0][0] == record[0]

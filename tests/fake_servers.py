@@ -8,7 +8,7 @@ from typing import Any
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
-from starlette.types import ASGIApp
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 SOURCE_TOKEN = "source-token"
 
@@ -19,10 +19,24 @@ class FakeServer:
 
     url: str = ""
     calls: list[tuple[str, dict[str, Any], dict[str, str]]] = field(default_factory=list)
+    bodies: list[bytes] = field(default_factory=list)
 
     def record(self, ctx: Context, name: str, args: dict[str, Any]) -> None:
         request: Any = ctx.request_context.request
         self.calls.append((name, args, dict(request.headers)))
+
+    def listening(self, app: ASGIApp) -> ASGIApp:
+        """Records the bodies of the requests as well."""
+
+        async def wrapped(scope: Scope, receive: Receive, send: Send) -> None:
+            async def heard() -> Message:
+                message = await receive()
+                self.bodies.append(message.get("body", b""))
+                return message
+
+            await app(scope, heard if scope["type"] == "http" else receive, send)
+
+        return wrapped
 
 
 def source_code() -> tuple[FakeServer, ASGIApp]:
@@ -40,7 +54,7 @@ def source_code() -> tuple[FakeServer, ASGIApp]:
         """Write a note on a routine."""
         raise AssertionError("not on the allow-list")
 
-    return fake, server.streamable_http_app(json_response=True, stateless_http=True)
+    return fake, fake.listening(server.streamable_http_app(json_response=True, stateless_http=True))
 
 
 def arxiv() -> tuple[FakeServer, ASGIApp]:
@@ -60,4 +74,6 @@ def arxiv() -> tuple[FakeServer, ASGIApp]:
         return json.dumps({"papers": [{"id": "2401.00001", "title": "On widgets"}]})
 
     # sessions and event streams, as older servers use
-    return fake, server.streamable_http_app(json_response=False, stateless_http=False)
+    return fake, fake.listening(
+        server.streamable_http_app(json_response=False, stateless_http=False)
+    )

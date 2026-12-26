@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import AsyncGenerator, Iterator, Sequence
+from collections.abc import AsyncGenerator, Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from itertools import pairwise
@@ -50,6 +51,7 @@ OVERHEAD = 20
 
 SHORTENED = "shortened; read it again if you need the text"
 TOO_LONG = "too long to show; read a smaller part"
+NO_ACCESS = "not available: this user or this agent cannot read it now"
 DROPPED = "(Earlier turns of this conversation are no longer shown.)"
 _NOTE = UserPromptPart(DROPPED)
 
@@ -67,6 +69,7 @@ class View:
     messages: list[ModelMessage]
     shortened: set[Place] = field(default_factory=set)
     too_long: set[Place] = field(default_factory=set)
+    no_access: int = 0
     dropped_turns: int = 0
     pinned: list[str] = field(default_factory=list)
 
@@ -74,9 +77,77 @@ class View:
         return {
             "shortened": len(self.shortened),
             "too_long": len(self.too_long),
+            "no_access": self.no_access,
             "dropped_turns": self.dropped_turns,
             "pinned": self.pinned,
         }
+
+
+@dataclass(frozen=True)
+class Access:
+    """Which stored sources this turn may show (docs/spec.md 7.2)."""
+
+    collections: AbstractSet[str]  # that this user can read now, through this agent
+    servers: AbstractSet[str]
+
+    def closed(self, items: Mapping[int, Mapping[str, Any]]) -> set[str]:
+        """The handles of the sources that stay hidden."""
+        return {
+            f"s{handle}"
+            for handle, data in items.items()
+            if (
+                data.get("collection") not in self.collections
+                if data["server"] == "core"
+                else data["server"] not in self.servers
+            )
+        }
+
+    def hide(
+        self, messages: Sequence[ModelMessage], closed: AbstractSet[str]
+    ) -> tuple[list[ModelMessage], int]:
+        """A copy without what is closed, and the number of results it changed."""
+        out: list[ModelMessage] = []
+        count = 0
+        for message in messages:
+            if isinstance(message, ModelRequest):
+                parts = [
+                    replace(p, content=self._open(p.content, closed))
+                    if isinstance(p, ToolReturnPart)
+                    else p
+                    for p in message.parts
+                ]
+                count += sum(a != b for a, b in zip(parts, message.parts, strict=True))
+                out.append(replace(message, parts=parts))
+            else:
+                out.append(message)
+        if count:  # reasoning may quote what it was about
+            out = [_without_reasoning(m) if isinstance(m, ModelResponse) else m for m in out]
+        return out, count
+
+    def _open(self, content: Any, closed: AbstractSet[str]) -> Any:
+        if not isinstance(content, dict):
+            return content
+        if content.get("handle") in closed:
+            return {**_kept(content), "note": NO_ACCESS}
+        out = dict(content)
+        for name in LISTS:
+            if isinstance(entries := content.get(name), list):
+                out[name] = [
+                    {**_kept(e), "note": NO_ACCESS}
+                    if isinstance(e, dict) and e.get("handle") in closed
+                    else e
+                    for e in entries
+                ]
+        if "handle" not in content and isinstance(found := content.get("collections"), list):
+            out["collections"] = [
+                c for c in found if not isinstance(c, dict) or c.get("name") in self.collections
+            ]
+        return out
+
+
+def _without_reasoning(message: ModelResponse) -> ModelResponse:
+    parts = [p for p in message.parts if not isinstance(p, ThinkingPart)]
+    return replace(message, parts=parts or [TextPart("(no answer)")])
 
 
 def fit(messages: Sequence[ModelMessage], full_turns: int, budget: int | None) -> View:
@@ -348,18 +419,28 @@ class ContextModel(WrapperModel):
     """A model that is sent the view instead of the record."""
 
     def __init__(
-        self, wrapped: Model, config: ContextConfig, context_tokens: int | None, output_tokens: int
+        self,
+        wrapped: Model,
+        config: ContextConfig,
+        context_tokens: int | None,
+        output_tokens: int,
+        access: Access,
+        closed: AbstractSet[str],
     ) -> None:
         super().__init__(wrapped)
         self.config = config
         self.room = None if context_tokens is None else context_tokens - output_tokens
+        self.access = access
+        self.closed = closed
         self.view: View | None = None  # of the last request
 
     def _fit(self, messages: list[ModelMessage], params: ModelRequestParameters) -> View:
         budget = None
         if self.room is not None:
             budget = math.floor(self.room * self.config.chars_per_token) - _fixed_size(params)
-        self.view = fit(messages, self.config.full_turns, budget)
+        shown, hidden = self.access.hide(messages, self.closed)
+        self.view = fit(shown, self.config.full_turns, budget)
+        self.view.no_access = hidden
         return self.view
 
     async def request(

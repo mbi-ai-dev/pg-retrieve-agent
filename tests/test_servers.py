@@ -102,6 +102,11 @@ def test_every_server_gets_only_its_own_token(
     assert "authorization" not in to_arxiv
     assert "traceparent" not in to_arxiv
     assert "alice-token" not in str(to_source) + str(to_arxiv)
+    inside, outside = b"".join(source.bodies), b"".join(papers.bodies)
+    assert b'"traceparent"' in inside  # the MCP library puts it into the messages too
+    assert b"2401.00001" in outside
+    for word in (b"traceparent", b"tracestate", b"baggage", b"conv_"):
+        assert word not in outside
     assert {token for _, _, token, _ in core.calls} == {"Bearer alice-token"}
 
 
@@ -165,6 +170,26 @@ def test_internal_text_does_not_leave(
     assert "repeat a passage" in str(refused.error)
 
 
+async def leaks_over_pages(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Any]:
+    """Sends what stands at the end of one page and the start of the next."""
+    done = scripts.returns(messages)
+    if not done:
+        yield scripts.call(0, "get_document", doc_id="long")
+    elif len(done) == 1:
+        read: Any = done[0].content
+        words = " ".join(p["text"].replace("\t", " ") for p in read["parts"]).split()
+        half = [w for w in words if not w.isdigit()][:40]
+        yield scripts.call(0, "arxiv_search_papers", query=" ".join(half))
+    else:
+        yield "Done."
+
+
+@pytest.mark.db
+def test_a_passage_over_several_pages_does_not_leave(run: Any, papers: FakeServer) -> None:
+    run(leaks_over_pages).client().responses.create(model="widgets", input="Look around")
+    assert papers.calls == []
+
+
 @pytest.mark.db
 def test_a_redirect_does_not_lead_to_another_host(run: Any, source: FakeServer) -> None:
     seen: list[str] = []
@@ -196,6 +221,8 @@ def test_arguments_for_outside_are_short() -> None:
         check_arguments({"query": "x" * 40}, [], limits)
     with pytest.raises(ToolFailed, match="repeat"):
         check_arguments({"any": [{"deep": "One, two; THREE"}]}, ["zero one two three"], limits)
+    with pytest.raises(ToolFailed, match="repeat"):
+        check_arguments({"title": "one two", "words": ["three"]}, ["zero one two three"], limits)
 
 
 @pytest.mark.parametrize(

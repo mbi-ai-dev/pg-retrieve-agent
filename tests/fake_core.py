@@ -52,6 +52,7 @@ class FakeCore:
         self.me_calls = 0
         self.delay = 0.0
         self.pages_fail = False
+        self.readable = {"papers/widgets", "private/plans"}  # collections of every user
         self.url = ""
 
     def long(self, pages: dict[str, int] | None) -> CallToolResult:
@@ -81,7 +82,17 @@ class FakeCore:
                 "guidance": "Masses are in kg.",
                 "fields": {"year": {"type": "int", "range": [1990, 2000]}},
             }  # fmt: skip
-            return result({"collections": [found]})
+            plans = {"name": "private/plans", "description": "Plans", "documents": 1}
+            asked = [p.removesuffix("*") for p in collections or [""]]
+            return result(
+                {
+                    "collections": [
+                        c
+                        for c in (found, plans)
+                        if c["name"] in self.readable and str(c["name"]).startswith(tuple(asked))
+                    ]
+                }
+            )
 
         @server.tool(structured_output=False)
         async def search(

@@ -124,7 +124,11 @@ _HANDLE = re.compile(r"\d+")
 
 def without_marks(text: str) -> str:
     """An answer of another turn, whose handles mean nothing in this one."""
-    return re.sub(rf"\s*{_CITATION.pattern}", "", text)
+    out, pos = [], 0
+    for m in _CITATION.finditer(text):
+        out.append(text[pos : m.start()].rstrip())
+        pos = m.end()
+    return "".join(out) + text[pos:]
 
 
 @dataclass

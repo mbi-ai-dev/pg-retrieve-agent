@@ -84,7 +84,8 @@ Accepted in `/v1/responses`: `model`, `input` (text, or messages with text),
 `max_output_tokens`. A parameter that would change the agent's behaviour and is not
 supported (`tools`, `instructions`, `temperature`, files, images, `background`) is a 400
 that names it, never silently ignored. An empty `tools` list changes nothing and is accepted,
-since some clients always send it.
+since some clients always send it. A body of more than `limits.max_request_bytes` (default
+4 MB) is a 413, and is not read to its end.
 
 **History sent by the client.** Many clients keep the conversation themselves and send all of
 it with every question. When `input` contains more than user messages, it is such a history:
@@ -179,8 +180,9 @@ declared once and chosen per agent.
   - arguments are limited to `external.max_argument_chars` (default 500, all of one call),
     and a call that repeats `external.max_copied_words` (default 25) consecutive words of
     any internal tool result in the conversation is refused with a tool error, so that the
-    model can rephrase. All internal results count, not only restricted ones, since rights
-    are not always known;
+    model can rephrase. The strings of a call are taken together, and so are the parts of a
+    result, so dividing a passage does not help. All internal results count, not only
+    restricted ones, since rights are not always known;
   - the UI can see from the `mcp_call` item that an outside service was asked.
 - **Shared credentials mean shared access.** With `auth: secret`, every user of the agent
   can read whatever the secret can. If that is too wide, limit the agent (`groups`).
@@ -255,7 +257,8 @@ processing.
   default 90) removes conversations unused for that long.
 - `store: false` keeps nothing after the response.
 - A change of rights must not be bypassed by stored text: a re-read goes to the core
-  again. Stubs contain no document text beyond the facts of the answer.
+  again, and stored results are shown to the model only as far as 7.2 allows. Stubs contain
+  no document text beyond the facts of the answer.
 
 ### 7.2 What the model sees
 
@@ -275,6 +278,12 @@ model writes summaries. The stored record stays complete.
 - **Re-fetch:** for a stub the model calls `get_chunk` with the same id instead of
   searching again. A `superseded` answer is passed on, so the model knows that the text
   has changed.
+- **Access.** A stored result is shown only if its source is open to this turn: its collection
+  is among those `list_collections` returns now, for this user and this agent, or its server
+  is one of the agent's. Otherwise it is a stub, whatever its age and even when pinned, with
+  the note that it is not available. So neither lost rights nor a change of agent within a
+  conversation leads around the limits. Of such a conversation the model is not shown earlier
+  reasoning either, which may quote. Questions and answers stay.
 - **Pinning:** the tools `pin(handle)` and `unpin(handle)` of the agent itself
   (`server_label` `agent`). The limit is `context.pinned_tokens` for all pinned sources
   together. Pins follow the branch of the conversation, since they are read from its tool
@@ -294,7 +303,8 @@ model writes summaries. The stored record stays complete.
   from characters (`context.chars_per_token`, default 2.5), since the tokenizer belongs to
   the model.
 - **Nothing is cut silently:** `pg_retrieve.context` of the response counts, for the last
-  model request, results `shortened` and `too_long`, `dropped_turns`, the `pinned` handles,
+  model request, results `shortened`, `too_long` and `no_access`, `dropped_turns`, the
+  `pinned` handles,
   and shortened sources that were `read_again` under the same handle. The trace has the same numbers as events.
 
 ## 8. Output guard
@@ -388,10 +398,17 @@ The rules of core spec 15 apply: OpenTelemetry, ids and numbers only, content on
 
 - `invoke_agent` for the turn, `chat <model>` per model call, `execute_tool <name>` per
   tool call with `server`, sizes and returned chunk ids;
-- events `context.shortened`, `.too_long`, `.dropped_turns`, `guard.redacted`,
+- events `context.shortened`, `.too_long`, `.no_access`, `.dropped_turns`, `guard.redacted`,
   `guard.argument_refused` and `citation.unknown`.
 
-`traceparent` is sent to the core and to `internal` servers, not to `external` ones.
+`traceparent` is sent to the core and to `internal` servers. An `external` one gets no trace
+context, neither in headers nor in `_meta` of the MCP messages, where the client library puts
+it together with the conversation id.
+
+In logs an exception is its type, status code and stack. Its message may quote a prompt or a
+document and is left out unless `telemetry.capture_content` is on. `server.log_level` applies
+to the agent and its web server; other libraries log only warnings, since at `debug` they
+write whole messages.
 
 The metric `gen_ai.client.token.usage` counts input and output tokens per model. The agent
 and the core share the model key of their application (16.2), so the model endpoint sees
