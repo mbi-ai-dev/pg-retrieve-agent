@@ -16,8 +16,8 @@ Modules in `src/pg_retrieve_agent`: `api` (routes), `turn` (one turn as a stream
 events), `tools` (the core's MCP tools: scope, handles), `servers` (further MCP servers,
 and what may leave to external ones), `citations`, `context`
 (what the model sees of earlier turns), `store`
-(PostgreSQL), `identity` (`/v1/me`), `prompt`, `text` (characters that cannot be stored),
-`config`, `app` (lifecycle).
+(PostgreSQL), `quotas` (turns and tokens per principal and for the deployment), `identity`
+(`/v1/me`), `prompt`, `text` (characters that cannot be stored), `config`, `app` (lifecycle).
 
 ## Rules
 
@@ -48,7 +48,8 @@ and what may leave to external ones), `citations`, `context`
 - `tests/fake_core.py` imitates the core. When the real core behaves differently, change the
   fake first, so that the test fails.
 - `config.py`, `migrate.py` and `telemetry.py` follow the core's modules of the same purpose.
-- Until the first release `migrations/0001_agent.sql` is edited in place.
+- Migrations are not edited once published in a release, candidates included: a change is a
+  new numbered file.
 - Releases: `scripts/release.sh [--dry-run] [patch|minor|major|<version>]` on a clean,
   pushed `main`.
 - The container image (`Containerfile`, `scripts/test-image.sh`) is built and tested in CI.

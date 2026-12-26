@@ -66,3 +66,12 @@ citations:
 
 conversations:
   retention_days: 90                # after the last turn; 0 keeps them
+
+# quotas:                           # turns and tokens (input and output), none by default
+#   principal:                      # each user; clock hours and UTC days
+#     turns_per_hour: 60
+#     turns_per_day: 300
+#     tokens_per_hour: 1000000
+#     tokens_per_day: 5000000
+#   deployment:                     # all users together
+#     tokens_per_day: 50000000

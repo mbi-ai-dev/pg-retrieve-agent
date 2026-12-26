@@ -98,7 +98,7 @@ def create_app(
             open=False,
         )
         await pool.open(wait=False)
-        store = Store(pool, config.limits.turn_seconds)
+        store = Store(pool, config.limits.turn_seconds, config.quotas)
         svc = Service(config, Identity(config.core, config.auth), store, chat, instrumentation)
         app.state.service = svc
         expiry = asyncio.create_task(_expire(store, config.conversations.retention_days))
@@ -187,8 +187,8 @@ async def _database_state(pool: AsyncConnectionPool) -> str:
 
 
 async def _expire(store: Store, days: int) -> None:
-    """Delete conversations unused for longer than the retention time."""
-    while days:
+    """Delete old counts, and conversations unused for longer than the retention time."""
+    while True:
         try:
             if gone := await store.expire(days):
                 log.info("conversations expired", extra={"count": gone})

@@ -120,6 +120,7 @@ class Runner:
     store: Store
     turn: Turn
     question: str
+    principal: str
     token: str = field(repr=False)
     response: dict[str, Any]
     instrumentation: InstrumentationSettings
@@ -177,10 +178,14 @@ class Runner:
                 self.response["status"] = "completed"
         self._close_items()
         self.response["completed_at"] = int(time.time())
+        used = self.response["usage"]
+        spent = used and self.keep(self.store.spend(self.principal, used["total_tokens"]))
         try:
             if self.response["store"] and not await self._stored(messages):
                 self.response["store"] = False
                 self.keep(self.store.release(self.response["id"]))
+            if spent:  # before the client can ask again
+                await asyncio.shield(spent)
         finally:
             self.emit(f"response.{self.response['status']}", response=self._snapshot())
             self.queue.put_nowait(None)

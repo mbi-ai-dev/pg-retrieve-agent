@@ -6,7 +6,7 @@ import asyncio
 import logging
 import secrets
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, LiteralString
@@ -16,7 +16,9 @@ from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
+from pg_retrieve_agent import quotas
 from pg_retrieve_agent.citations import SourceBook
+from pg_retrieve_agent.config import QuotasConfig
 from pg_retrieve_agent.errors import ApiError, not_found
 from pg_retrieve_agent.text import clean
 
@@ -61,8 +63,11 @@ WITH RECURSIVE chain AS (
 
 
 class Store:
-    def __init__(self, pool: AsyncConnectionPool[Conn], turn_seconds: float) -> None:
+    def __init__(
+        self, pool: AsyncConnectionPool[Conn], turn_seconds: float, limits: QuotasConfig
+    ) -> None:
         self.pool = pool
+        self.quotas = limits
         self.stale_after = turn_seconds + GRACE_S
 
     # turns -------------------------------------------------------------------------
@@ -81,7 +86,7 @@ class Store:
         trace_id: str | None,
         store: bool,
     ) -> Turn:
-        """Load what the turn continues and, when stored, record it as in progress."""
+        """Load what the turn continues, count it and, when stored, record it as in progress."""
         async with self.pool.connection() as conn:
             if previous_id is not None:
                 conversation_id = await self._conversation_of(conn, principal, previous_id)
@@ -112,6 +117,8 @@ class Store:
                     " metadata = jsonb_build_object('title', %s::text) || metadata WHERE id = %s",
                     (title, turn.conversation_id),
                 )
+            # last, since others wait for it until the end of the transaction
+            await quotas.admit(conn, self.quotas, principal)
         return turn
 
     async def _conversation_of(self, conn: Conn, principal: str, response_id: str) -> str:
@@ -163,18 +170,21 @@ class Store:
 
     async def record(self, turn: Turn, response: dict[str, Any], messages: list[Any]) -> bool:
         """Record the end of a turn, with more than one try. False when it could not be stored."""
-        for pause in (*STORE_AGAIN_S, None):
-            try:
-                await self.finish(turn, response, messages)
-                return True
-            except _UNREACHABLE as exc:
-                log.warning("turn not stored yet", extra={"error": type(exc).__name__})
-                if pause is not None:
-                    await asyncio.sleep(pause)
-            except Exception:
-                log.exception("turn not stored")
-                break
-        return False
+        return await _again("turn", lambda: self.finish(turn, response, messages))
+
+    async def spend(self, principal: str, tokens: int) -> bool:
+        """Count the tokens of a turn, like `record`."""
+
+        async def add() -> None:
+            async with self.pool.connection(timeout=STORE_TIMEOUT_S) as conn:
+                await quotas.add(conn, principal, tokens=tokens)
+
+        return await _again("usage", add)
+
+    async def usage(self, principal: str) -> dict[str, Any]:
+        async with self.pool.connection() as conn:
+            windows = await quotas.used(conn, self.quotas.principal, principal)
+        return {w.name: w.report() for w in windows}
 
     async def release(self, response_id: str) -> None:
         """Mark a turn that could not be stored as failed, so that its conversation is free."""
@@ -336,12 +346,31 @@ class Store:
         return page(items[: limit + 1], limit)
 
     async def expire(self, days: int) -> int:
+        """Delete old counts, and conversations unused for `days`, unless that is 0."""
         async with self.pool.connection() as conn:
+            await quotas.expire(conn)
+            if not days:
+                return 0
             cur = await conn.execute(
                 "DELETE FROM conversations WHERE updated_at < now() - make_interval(days => %s)",
                 (days,),
             )
             return cur.rowcount
+
+
+async def _again(what: str, work: Callable[[], Awaitable[None]]) -> bool:
+    for pause in (*STORE_AGAIN_S, None):
+        try:
+            await work()
+            return True
+        except _UNREACHABLE as exc:
+            log.warning(f"{what} not stored yet", extra={"error": type(exc).__name__})
+            if pause is not None:
+                await asyncio.sleep(pause)
+        except Exception:
+            log.exception(f"{what} not stored")
+            break
+    return False
 
 
 def _json(value: Any) -> Jsonb:

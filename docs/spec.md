@@ -257,7 +257,7 @@ processing.
 
 - Deleting a conversation deletes all of it. `conversations.retention_days` (**proposed**
   default 90) removes conversations unused for that long.
-- `store: false` keeps nothing after the response.
+- `store: false` keeps nothing after the response but the count of turns and tokens (10).
 - Storing is tried again when the database does not answer. If it still fails, the response
   says `store: false`, and the turn is marked `failed` as soon as the database is back, which
   frees the conversation. Only a turn still `in_progress` can store its end, so one that was
@@ -373,10 +373,26 @@ If the client disconnects, the turn is cancelled and stored as `incomplete`.
 ## 10. Limits
 
 Per turn: model calls, tool calls, output tokens, duration. Tool calls beyond the limit are
-refused one by one, also within a step that asks for many. Per principal and for the
-whole deployment: turns and tokens per hour and day, counted in PostgreSQL so that they
-hold across replicas; beyond them 429 with `Retry-After`. External servers have their own
+refused one by one, also within a step that asks for many. External servers have their own
 rate limit, since a shared public service sees one client.
+
+Per principal and for the whole deployment (`quotas`): turns and tokens per hour and day,
+counted in PostgreSQL so that they hold across replicas. Without a configured value there is
+no limit.
+
+- They are checked before a turn starts. Beyond them it is a 429 `rate_limit_exceeded`, with
+  the seconds until the hour or day ends in `Retry-After`. A running turn is never cut off,
+  so the last one can exceed the tokens.
+- Hours are clock hours and days are UTC days.
+- A turn is counted in the transaction that starts it, so parallel requests do not get past
+  the limit. Turns that fail or are cancelled count, and those with `store: false`. A request
+  that is refused, for whatever reason, does not.
+- Tokens are input and output of all model calls of the turn, as the endpoint reports them,
+  added when the turn ends. A model call that was cut off is not in them; the limit on turns
+  covers that.
+- `GET /v1/info` shows callers their own use and limits. That of the deployment is not shown.
+- The counts are kept in any case, so that a limit works from the moment it is set. They
+  hold principal, hour, turns and tokens, and are deleted after two days.
 
 ## 11. Configuration
 
@@ -402,11 +418,15 @@ agents:
     collections: ["papers/*"]   # further narrowed by the user's rights
     prompt_file: prompts/papers.md
     servers: [arxiv]
+quotas:                         # none by default (10)
+  principal: {turns_per_hour: 60, tokens_per_day: 5000000}
+  deployment: {tokens_per_day: 50000000}
 guard: {open: [cc0, cc-by, open-source]}
 ```
 
 `collections` is enforced in code on the arguments of every core tool, not left to the
-prompt. `GET /v1/info` returns version, configuration hash and models, for the evaluation.
+prompt. `GET /v1/info` returns version, configuration hash and models, for the evaluation,
+and the caller's use (10). `quotas` is not in the hash, since it does not change answers.
 
 ## 12. Observability
 
@@ -483,10 +503,11 @@ Quality is measured in the evaluation repository through the API.
 
 **Built:** `/v1/models`, `/v1/responses` (streaming and not), conversations, `/v1/info`,
 token pass-through, the core's tools within the agent's collections, citations, the limits
-of a turn, retention, traces and metrics.
+of a turn, per principal and for the deployment, retention, traces and metrics.
 
-**Not built, and not accepted in the configuration:** the guard (8), rate limits of external servers (10), limits per principal (10), Chat Completions (3.3). **The agent's own `full_text` token is refused until the guard exists,** so
-the agent never reads more than the core gives the user directly.
+**Not built, and not accepted in the configuration:** the guard (8), rate limits of external
+servers (10), Chat Completions (3.3). **The agent's own `full_text` token is refused until the
+guard exists,** so the agent never reads more than the core gives the user directly.
 
 **Settled while building:**
 
