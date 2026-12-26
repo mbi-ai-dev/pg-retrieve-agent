@@ -34,6 +34,7 @@ from pg_retrieve_agent.telemetry import Telemetry, setup_logging, setup_telemetr
 log = logging.getLogger("pg_retrieve_agent.app")
 access_log = logging.getLogger("pg_retrieve_agent.access")
 
+STORING_S = 8.0  # at shutdown, for turns that are being stored
 READY_TIMEOUT_S = 2.0
 EXPIRE_EVERY_S = 3600.0
 TRACE_HEADER = b"x-trace-id"
@@ -91,6 +92,7 @@ def create_app(
             min_size=config.database.pool_min,
             max_size=config.database.pool_max,
             kwargs={"options": _session_options(config)},
+            check=AsyncConnectionPool.check_connection,  # a restart leaves dead ones behind
             open=False,
         )
         await pool.open(wait=False)
@@ -107,6 +109,10 @@ def create_app(
             for task in running:  # they record what they have
                 task.cancel()
             await asyncio.gather(expiry, *running, return_exceptions=True)
+            if svc.storing:
+                _, late = await asyncio.wait(svc.storing, timeout=STORING_S)
+                for task in late:
+                    task.cancel()
             await svc.identity.close()
             await pool.close()
             if telemetry is None:

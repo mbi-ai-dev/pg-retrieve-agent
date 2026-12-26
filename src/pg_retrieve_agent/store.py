@@ -2,21 +2,36 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import secrets
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, LiteralString
 
+import psycopg
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from pg_retrieve_agent.citations import SourceBook
 from pg_retrieve_agent.errors import ApiError, not_found
+from pg_retrieve_agent.text import clean
+
+log = logging.getLogger("pg_retrieve_agent.store")
 
 GRACE_S = 60
 """A turn still `in_progress` this long after its time limit was lost with its replica."""
+
+STORE_TIMEOUT_S = 5.0
+"""To get a connection for storing a turn; its reader waits for the last event."""
+STORE_AGAIN_S = (0.5, 1.0)
+"""Pauses before storing a turn is tried again."""
+RELEASE_EVERY_S = 5.0
+
+_UNREACHABLE = (psycopg.OperationalError, psycopg.InterfaceError)
 
 Conn = AsyncConnection[Any]
 
@@ -146,18 +161,53 @@ class Store:
         for handle, key, data in await cur.fetchall():
             turn.book.load(handle, key, data)
 
+    async def record(self, turn: Turn, response: dict[str, Any], messages: list[Any]) -> bool:
+        """Record the end of a turn, with more than one try. False when it could not be stored."""
+        for pause in (*STORE_AGAIN_S, None):
+            try:
+                await self.finish(turn, response, messages)
+                return True
+            except _UNREACHABLE as exc:
+                log.warning("turn not stored yet", extra={"error": type(exc).__name__})
+                if pause is not None:
+                    await asyncio.sleep(pause)
+            except Exception:
+                log.exception("turn not stored")
+                break
+        return False
+
+    async def release(self, response_id: str) -> None:
+        """Mark a turn that could not be stored as failed, so that its conversation is free."""
+        until = time.monotonic() + self.stale_after  # then the next turn does it
+        while time.monotonic() < until:
+            try:
+                async with self.pool.connection(timeout=STORE_TIMEOUT_S) as conn:
+                    await conn.execute(
+                        "UPDATE responses SET status = 'failed',"
+                        ' body = body || \'{"status": "failed"}\''
+                        " WHERE id = %s AND status = 'in_progress'",
+                        (response_id,),
+                    )
+                return
+            except _UNREACHABLE:
+                await asyncio.sleep(RELEASE_EVERY_S)
+
     async def finish(self, turn: Turn, response: dict[str, Any], messages: list[Any]) -> None:
-        """Record the end of a turn. Nothing happens when it was deleted meanwhile."""
-        async with self.pool.connection() as conn:
+        """Nothing happens when the turn was deleted or given up meanwhile, or is stored."""
+        async with self.pool.connection(timeout=STORE_TIMEOUT_S) as conn:
+            await conn.execute(  # the lock `begin` takes, and in the same order
+                "SELECT 1 FROM conversations WHERE id = %s FOR UPDATE", (turn.conversation_id,)
+            )
             cur = await conn.execute(
-                "UPDATE conversations SET updated_at = now(), next_handle = %s WHERE id = %s",
-                (turn.book.next_handle, turn.conversation_id),
+                "UPDATE responses SET status = %s, body = %s, messages = %s"
+                " WHERE id = %s AND status = 'in_progress'",
+                (response["status"], _json(response), _json(messages), response["id"]),
             )
             if not cur.rowcount:
                 return
             await conn.execute(
-                "UPDATE responses SET status = %s, body = %s, messages = %s WHERE id = %s",
-                (response["status"], Jsonb(response), Jsonb(messages), response["id"]),
+                "UPDATE conversations SET updated_at = now(), next_handle = %s WHERE id = %s",
+                (turn.book.next_handle, turn.conversation_id),
             )
             if turn.book.new:
                 async with conn.cursor() as many:
@@ -165,7 +215,7 @@ class Store:
                         "INSERT INTO sources (conversation_id, handle, key, data)"
                         " VALUES (%s, %s, %s, %s)",
                         [
-                            (turn.conversation_id, h, key, Jsonb(turn.book.items[h]))
+                            (turn.conversation_id, h, clean(key), _json(turn.book.items[h]))
                             for key, h in turn.book.keys.items()
                             if h in set(turn.book.new)
                         ],
@@ -188,7 +238,17 @@ class Store:
 
     async def delete_response(self, principal: str, response_id: str) -> None:
         async with self.pool.connection() as conn:
-            await self._conversation_of(conn, principal, response_id)
+            conversation = await self._conversation_of(conn, principal, response_id)
+            await conn.execute(
+                "SELECT 1 FROM conversations WHERE id = %s FOR UPDATE", (conversation,)
+            )
+            cur = await conn.execute(  # the running turn holds the conversation
+                "SELECT 1 FROM responses WHERE id = %s AND status = 'in_progress'"
+                " AND created_at >= now() - make_interval(secs => %s)",
+                (response_id, self.stale_after),
+            )
+            if await cur.fetchone():
+                raise ApiError(409, "conversation_busy", "this turn is still running")
             # what followed now follows the turn before
             await conn.execute(
                 "UPDATE responses SET previous_id ="
@@ -282,6 +342,10 @@ class Store:
                 (days,),
             )
             return cur.rowcount
+
+
+def _json(value: Any) -> Jsonb:
+    return Jsonb(clean(value))
 
 
 def page(items: list[dict[str, Any]], limit: int) -> dict[str, Any]:

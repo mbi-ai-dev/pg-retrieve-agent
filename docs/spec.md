@@ -256,6 +256,13 @@ processing.
 - Deleting a conversation deletes all of it. `conversations.retention_days` (**proposed**
   default 90) removes conversations unused for that long.
 - `store: false` keeps nothing after the response.
+- Storing is tried again when the database does not answer. If it still fails, the response
+  says `store: false`, and the turn is marked `failed` as soon as the database is back, which
+  frees the conversation. Only a turn still `in_progress` can store its end, so one that was
+  given up does not write into a later one.
+- A response cannot be deleted while its turn is running (409 `conversation_busy`).
+- NUL characters and lone surrogates, which PostgreSQL and UTF-8 do not take, are replaced
+  by U+FFFD in questions, results and answers. Positions in the text stay the same.
 - A change of rights must not be bypassed by stored text: a re-read goes to the core
   again, and stored results are shown to the model only as far as 7.2 allows. Stubs contain
   no document text beyond the facts of the answer.
@@ -350,7 +357,12 @@ Two parts work together:
    without tools, to answer from what it has, and the response is `incomplete`.
 
 For the core's `search` the model writes separate `lex` and `vec` queries. If nothing
-relevant is found, the answer says so. A tool error goes back to the model with its code.
+relevant is found, the answer says so. A tool error goes back to the model with its code. That
+includes a call that timed out or whose connection failed (`unavailable`), a tool name that
+does not exist and arguments of the wrong type; only the limits of the turn end the loop.
+A model that asks for tools after they were withdrawn ends the turn as `incomplete`, and so
+does one that reaches `max_output_tokens` while it reasons or writes a tool call. An error
+while closing a connection is logged and does not change the answer.
 
 If the client disconnects, the turn is cancelled and stored as `incomplete`.
 
@@ -557,7 +569,7 @@ As in the core (core spec 16), so that a deployment handles both the same way.
   takes the same model key as the core, not one of its own (decided 2026-12-24).
 - With several replicas set `database.migrate: check` and run `migrate` as a Job first.
 - On `SIGTERM` the service stops taking requests and gives running turns 10 seconds; what
-  they have by then is stored as `incomplete`.
+  they have by then is stored as `incomplete`, and the service waits for that.
 
 ### 16.3 Smoke test
 

@@ -11,19 +11,21 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 import httpx2
 from opentelemetry.propagate import get_global_textmap, inject
 from pydantic_ai import RunContext
-from pydantic_ai.exceptions import ToolFailed
+from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, ToolFailed
 from pydantic_ai.mcp import MCPToolset, ProcessToolCallback
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset
 
 from pg_retrieve_agent.citations import SourceBook
 from pg_retrieve_agent.config import Config
+from pg_retrieve_agent.text import clean
 
 log = logging.getLogger("pg_retrieve_agent.tools")
 
@@ -64,6 +66,34 @@ class TurnState:
 CallTool = Callable[..., Awaitable[Any]]
 
 
+async def attempt(call: CallTool, name: str, args: dict[str, Any]) -> Any:
+    """Call a server's tool; when the connection fails, the model is told."""
+    try:
+        return clean(await call(name, args))
+    except (ApprovalRequired, CallDeferred, ModelRetry, ToolFailed):  # already for the model
+        raise
+    except Exception as exc:
+        log.warning("tool call failed", extra={"tool": name, "error": type(exc).__name__})
+        raise ToolFailed("unavailable: the server did not answer this call") from exc
+
+
+class quiet_close[T]:  # noqa: N801
+    """Opens a connection whose errors on closing are logged: the answer is there already."""
+
+    def __init__(self, inner: AbstractAsyncContextManager[T]) -> None:
+        self.inner = inner
+
+    async def __aenter__(self) -> T:
+        return await self.inner.__aenter__()
+
+    async def __aexit__(self, *exc: Any) -> None:
+        try:
+            await self.inner.__aexit__(*exc)
+        except Exception as error:
+            if error is not exc[1]:
+                log.warning("connection not closed", extra={"error": type(error).__name__})
+
+
 async def process(
     ctx: RunContext[TurnState], call: CallTool, name: str, args: dict[str, Any]
 ) -> Any:
@@ -73,8 +103,11 @@ async def process(
     if name in SCOPED:
         args = scoped(args, state.collections)
     if name in WITH_FIELDS:
-        args = {**args, "fields": sorted({*(args.get("fields") or []), "source"})}
-    result = as_object(await call(name, args))
+        fields = args.get("fields") or []
+        if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
+            raise ToolFailed("invalid: fields must be a list of field names")
+        args = {**args, "fields": sorted({*fields, "source"})}
+    result = as_object(await attempt(call, name, args))
     if name not in SCOPED and not allowed(state.collections, str(result.get("collection"))):
         raise ToolFailed("not_found: no such document in the collections of this agent")
     if ctx.tool_call_id:

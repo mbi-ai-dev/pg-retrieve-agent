@@ -8,7 +8,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Any
@@ -16,7 +16,12 @@ from typing import Any
 from opentelemetry import trace
 from pydantic_ai import Agent, AgentRunResultEvent
 from pydantic_ai.capabilities import Instrumentation
-from pydantic_ai.exceptions import AgentRunError, ModelAPIError
+from pydantic_ai.exceptions import (
+    AgentRunError,
+    ModelAPIError,
+    OutputTokenLimitExceeded,
+    UsageLimitExceeded,
+)
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
@@ -118,8 +123,11 @@ class Runner:
     token: str = field(repr=False)
     response: dict[str, Any]
     instrumentation: InstrumentationSettings
+    keep: Callable[[Coroutine[Any, Any, Any]], asyncio.Task[Any]]
+    """Starts work that outlives the turn's own task, also at shutdown."""
     queue: asyncio.Queue[Event | None] = field(default_factory=asyncio.Queue)
     _servers: Servers = field(default_factory=Servers)
+    _state: tools.TurnState | None = None
     _sequence: int = 0
     _calls: dict[str, dict[str, Any]] = field(default_factory=dict)
     _open: dict[int, _Open] = field(default_factory=dict)
@@ -157,28 +165,49 @@ class Runner:
             cancelled = True
             self._incomplete("cancelled")
         except Exception as exc:
-            code, message = error_code(exc)
-            log.warning("turn failed", extra={"error": type(exc).__name__}, exc_info=exc)
-            self.response["status"] = "failed"
-            self.response["error"] = {"code": code, "message": message}
+            if reason := self._limit(exc):
+                self._incomplete(reason)
+            else:
+                code, message = error_code(exc)
+                log.warning("turn failed", extra={"error": type(exc).__name__}, exc_info=exc)
+                self.response["status"] = "failed"
+                self.response["error"] = {"code": code, "message": message}
         else:
             if self.response["status"] == "in_progress":
                 self.response["status"] = "completed"
         self._close_items()
         self.response["completed_at"] = int(time.time())
         try:
-            if self.response["store"]:
-                saved = ModelMessagesTypeAdapter.dump_python(
-                    self._short_record() if messages is None else messages, mode="json"
-                )
-                await asyncio.shield(self.store.finish(self.turn, self.response, saved))
-        except Exception:
-            log.exception("turn not stored")
+            if self.response["store"] and not await self._stored(messages):
+                self.response["store"] = False
+                self.keep(self.store.release(self.response["id"]))
         finally:
             self.emit(f"response.{self.response['status']}", response=self._snapshot())
             self.queue.put_nowait(None)
         if cancelled:
             raise asyncio.CancelledError
+
+    async def _stored(self, messages: list[ModelMessage] | None) -> bool:
+        try:
+            saved = ModelMessagesTypeAdapter.dump_python(
+                self._short_record() if messages is None else messages, mode="json"
+            )
+        except Exception:
+            log.exception("turn cannot be stored")
+            return False
+        # a task of its own, which goes on when this one is cancelled
+        work = self.keep(self.store.record(self.turn, self._snapshot(), saved))
+        return bool(await asyncio.shield(work))
+
+    def _limit(self, exc: BaseException) -> str | None:
+        """The limit that an error stands for, if it does."""
+        if isinstance(exc, BaseExceptionGroup):
+            return self._limit(exc.exceptions[0])
+        if isinstance(exc, OutputTokenLimitExceeded):  # while reasoning or in a tool call
+            return "max_output_tokens"
+        if isinstance(exc, UsageLimitExceeded):  # it asked for tools it no longer had
+            return (self._state and self._state.limited) or "max_steps"
+        return None
 
     def _incomplete(self, reason: str) -> None:
         self.response["status"] = "incomplete"
@@ -202,10 +231,11 @@ class Runner:
         state = tools.TurnState(
             self.agent.collections, self.turn.book, limits.max_steps, limits.max_tool_calls
         )
+        self._state = state
         usage = RunUsage()
         client = tools.http_client(self.token, self.config.core.timeout_seconds, traced=True)
         server = tools.core_server(self.config, client)
-        async with client, _entered(server), AsyncExitStack() as stack:
+        async with client, _entered(tools.quiet_close(server)), AsyncExitStack() as stack:
             await self._servers.open(stack, self.config, self.agent.servers, self.token)
             collections = await self._collections(server)
             instructions = prompt.build(self.agent.prompt, collections, self._servers.items)
@@ -229,6 +259,8 @@ class Runner:
                     *own_tools(self.config.context),
                 ],
                 capabilities=[Instrumentation(self.instrumentation)],
+                # wrong names and arguments; the steps of the turn are the limit
+                retries={"tools": limits.max_steps + 2, "output": 1},
             )
             result = None
             try:
