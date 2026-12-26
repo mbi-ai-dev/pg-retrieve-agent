@@ -7,6 +7,7 @@ arguments of an external server leaves the site, so those are checked.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -25,6 +26,7 @@ from pydantic_ai.toolsets import AbstractToolset
 from pg_retrieve_agent.citations import link
 from pg_retrieve_agent.config import Config, ExternalConfig, McpServerConfig, read_secret
 from pg_retrieve_agent.tools import (
+    CONNECT_S,
     CallTool,
     TurnState,
     attempt,
@@ -59,6 +61,7 @@ class Server:
         self, ctx: RunContext[TurnState], call: CallTool, name: str, args: dict[str, Any]
     ) -> Any:
         """One tool call: arguments checked, result cut to size and given a handle."""
+        ctx.deps.count()
         if name not in self.spec.tools:  # never offered, but a model can make up names
             raise ToolFailed("not_found: there is no such tool")
         if self.spec.scope == "external":
@@ -129,28 +132,33 @@ class Servers:
         outside = frozenset(
             config.prefix(n) for n, s in config.servers.items() if s.scope == "external"
         )
-        for name in names:
-            spec = config.servers[name]
-            server = Server(name, config.prefix(name), spec, config.external, outside)
-            self.items.append(server)
-            own = AsyncExitStack[Any]()
-            try:
-                toolset = await self._connect(own, server, token)
+        self.items = [
+            Server(n, config.prefix(n), config.servers[n], config.external, outside) for n in names
+        ]
+        # each has its own stack within `stack`, so all are closed, however far they came
+        stacks = [await stack.enter_async_context(AsyncExitStack[Any]()) for _ in self.items]
+        opening = (self._open(s, own, token) for s, own in zip(self.items, stacks, strict=True))
+        for failed in await asyncio.gather(*opening, return_exceptions=True):
+            if isinstance(failed, BaseException):
+                raise failed
+
+    async def _open(self, server: Server, stack: AsyncExitStack[Any], token: str) -> None:
+        name, spec = server.name, server.spec
+        try:
+            async with asyncio.timeout(CONNECT_S):
+                toolset = await self._connect(stack, server, token)
                 offered = {t.name for t in await toolset.list_tools()}
-            except Exception as exc:
-                await own.aclose()
-                if spec.required:
-                    raise ServerError(name) from exc
-                log.warning(
-                    "server not available", extra={"server": name, "error": type(exc).__name__}
-                )
-                continue
-            await stack.enter_async_context(own)
-            if missing := sorted(set(spec.tools) - offered):
-                log.warning("tools not found", extra={"server": name, "tools": missing})
-            if spec.use_instructions:
-                server.instructions = toolset.instructions or ""
-            server.tools = toolset.prepared(server.offer).prefixed(server.prefix)
+        except Exception as exc:
+            await stack.aclose()
+            if spec.required:
+                raise ServerError(name) from exc
+            log.warning("server not available", extra={"server": name, "error": type(exc).__name__})
+            return
+        if missing := sorted(set(spec.tools) - offered):
+            log.warning("tools not found", extra={"server": name, "tools": missing})
+        if spec.use_instructions:
+            server.instructions = toolset.instructions or ""
+        server.tools = toolset.prepared(server.offer).prefixed(server.prefix)
 
     async def _connect(
         self, stack: AsyncExitStack[Any], server: Server, token: str

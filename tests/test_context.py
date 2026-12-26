@@ -325,3 +325,33 @@ def test_what_is_closed_is_hidden_and_nothing_else() -> None:
     assert count == 4
     assert messages[1].parts == [TextPart("I look.")]  # reasoning may quote
     assert access.hide(record, set())[0][0] == record[0]
+
+
+@pytest.mark.db
+def test_pins_of_one_step_are_limited_together(
+    start: Start, long_chunk: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    beta = {**CHUNKS["c-alpha"], "chunk_id": "c-beta", "doc_id": "alpha", "text": LONG}
+    monkeypatch.setitem(CHUNKS, "c-beta", beta)
+    client = start(scripts.pins_all, context={"pinned_tokens": 400}).client()  # one, not two
+    response = client.responses.create(model="widgets", input="Pin them")
+    pins = [i for i in response.output if i.type == "mcp_call" and i.name == "pin"]
+    assert sorted(str(i.status) for i in pins) == ["completed", "failed"]
+    assert len(response.model_extra["pg_retrieve"]["context"]["pinned"]) == 1  # type: ignore[index]
+
+
+def test_a_note_of_the_library_is_not_a_question() -> None:
+    first, step = turn(1, chunk(1)), turn(2, chunk(2))[:2]
+    result = ToolReturnPart("get_chunk", chunk(2), tool_call_id="2-0")
+    note = UserPromptPart("<system>The tools are no longer available</system>")
+    messages = [*first, *step, ModelRequest(parts=[result, note])]
+    assert full(fit(messages, 2, None)) == ["s1", "s2"]  # turn 1 is still the one before
+    fitted = 0
+    for budget in range(50, sum(_size(m) for m in messages), 7):
+        try:
+            view = fit(messages, 2, budget)
+        except ContextError:
+            continue
+        fitted += 1
+        assert "question 2" in prompts(view)
+    assert fitted > 50

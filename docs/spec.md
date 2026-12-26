@@ -49,7 +49,9 @@ client ──► agent ──► model endpoint (OpenAI-compatible)
 ## 3. API
 
 Served under `/v1`, after an optional `server.path_prefix`. `/health` and `/ready` are
-outside both. Errors have OpenAI's form, `{"error": {"message", "type", "param", "code"}}`.
+outside both. Errors have OpenAI's form, `{"error": {"message", "type", "param", "code"}}`,
+unexpected ones as well. When the database does not answer it is a 503 `database_unavailable`
+with `Retry-After`.
 
 | Endpoint | Purpose |
 |---|---|
@@ -282,6 +284,8 @@ model writes summaries. The stored record stays complete.
   section, and a note that it was shortened. Questions and answers stay in full, so the
   facts that were used, with their citations, are still there. (An earlier draft copied the
   citing sentences into the stub, which would only repeat the answer.)
+- A turn begins with a question. Notes that the agent framework adds as user messages, for
+  example when the tools are withdrawn at a limit, do not begin one.
 - **Re-fetch:** for a stub the model calls `get_chunk` with the same id instead of
   searching again. A `superseded` answer is passed on, so the model knows that the text
   has changed.
@@ -368,7 +372,8 @@ If the client disconnects, the turn is cancelled and stored as `incomplete`.
 
 ## 10. Limits
 
-Per turn: model calls, tool calls, output tokens, duration. Per principal and for the
+Per turn: model calls, tool calls, output tokens, duration. Tool calls beyond the limit are
+refused one by one, also within a step that asks for many. Per principal and for the
 whole deployment: turns and tokens per hour and day, counted in PostgreSQL so that they
 hold across replicas; beyond them 429 with `Retry-After`. External servers have their own
 rate limit, since a shared public service sees one client.
@@ -514,7 +519,8 @@ the agent never reads more than the core gives the user directly.
 
 **Further MCP servers (5), settled while building:**
 
-- Servers are opened for every turn, with at most 5 seconds to connect. One that does not
+- Servers are opened for every turn, all at once, with at most 5 seconds to connect and list
+  their tools, and 2 seconds to close. One that does not
   answer is left out of the turn and the prompt says so; a `required` one fails the turn.
 - A result is JSON where the server sends JSON, also as text. Beyond `max_result_chars`
   it becomes cut text. Citation link templates can still use fields of the original result.

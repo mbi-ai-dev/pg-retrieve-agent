@@ -23,11 +23,10 @@ def returns(messages: list[ModelMessage]) -> list[ToolReturnPart]:
     out: list[ToolReturnPart] = []
     for message in messages:
         if isinstance(message, ModelRequest):
-            for part in message.parts:
-                if isinstance(part, UserPromptPart):
-                    out = []
-                elif isinstance(part, ToolReturnPart):
-                    out.append(part)
+            new = [p for p in message.parts if isinstance(p, ToolReturnPart)]
+            if not new and any(isinstance(p, UserPromptPart) for p in message.parts):
+                out = []  # with results it is a note that the tools are withdrawn
+            out += new
     return out
 
 
@@ -150,5 +149,27 @@ async def searches(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterat
     """Searches once and answers, whatever came back."""
     if not returns(messages):
         yield call(0, "search", lex=["mass"])
+    else:
+        yield "Done."
+
+
+async def eager(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Any]:
+    """Asks for eight searches at once."""
+    if not returns(messages):
+        for at in range(8):
+            yield call(at, "search", lex=[f"try {at}"])
+    else:
+        yield "Done."
+
+
+async def pins_all(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Any]:
+    """Reads two passages and pins both in one step."""
+    done = returns(messages)
+    if not done:
+        yield call(0, "get_chunk", chunk_id="c-alpha")
+        yield call(1, "get_chunk", chunk_id="c-beta")
+    elif len(done) == 2:
+        yield call(0, "pin", handle="s1")
+        yield call(1, "pin", handle="s2")
     else:
         yield "Done."

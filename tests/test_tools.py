@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from pg_retrieve_agent.tools import divide
+from pg_retrieve_agent.citations import SourceBook
+from pg_retrieve_agent.tools import divide, for_model
 
 Pages = dict[int, tuple[int, int]]
 
@@ -72,3 +73,16 @@ def test_a_page_longer_than_one_answer_counts_to_its_end() -> None:
 
     found = asyncio.run(divide(call, read(1, 4, [4, 5])))
     assert [(p["pages"], p["lines"]) for p in found] == [([4, 4], [1, 2]), ([5, 5], [3, 4])]
+
+
+def test_the_same_chunk_id_in_two_collections_is_two_sources() -> None:
+    book = SourceBook(["{url}"])
+    hits = [
+        {"chunk_id": "c1", "collection": c, "doc_id": "001", "title": c, "lines": [1, 2]}
+        for c in ("papers/a", "papers/b", "papers/a")
+    ]
+    shown = for_model("search", {"hits": hits}, book)["hits"]
+    assert [h["handle"] for h in shown] == ["s1", "s2", "s1"]
+    note = book.annotation(2, 0, 4)
+    assert note is not None
+    assert (note["title"], note["pg_retrieve"]["collection"]) == ("papers/b", "papers/b")
