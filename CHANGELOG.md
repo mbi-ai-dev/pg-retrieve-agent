@@ -1,3 +1,16 @@
+## v0.1.0rc3 (2026-12-26)
+
+### Feat
+
+- work with common Responses API clients
+
+### Fix
+
+- hold limits within a step, and cite and report errors correctly
+- end, store and release turns properly when something fails
+- keep citation links for truncated MCP results
+- keep text and ids within their limits
+
 ## v0.1.0rc2 (2026-12-24)
 
 ### Feat
