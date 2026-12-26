@@ -299,6 +299,7 @@ async def info(svc: ServiceDep, who: CallerDep) -> dict[str, Any]:
             if may_use(a, who)
         },
         "limits": svc.config.limits.model_dump(),
+        "usage": await svc.store.usage(who.principal),
         "telemetry": {"capture_content": svc.config.telemetry.capture_content},
     }
 
@@ -353,6 +354,7 @@ async def create_response(request: Request, svc: ServiceDep, who: CallerDep) -> 
         store=svc.store,
         turn=turn,
         question=question,
+        principal=who.principal,
         token=who.token,
         response=response,
         instrumentation=svc.instrumentation,

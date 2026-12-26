@@ -183,6 +183,26 @@ class LimitsConfig(Section):
     max_request_bytes: int = Field(4_000_000, ge=1)  # of a body, with a history in it
 
 
+class QuotaConfig(Section):
+    """Without a value there is no limit."""
+
+    turns_per_hour: int | None = Field(None, ge=1)
+    turns_per_day: int | None = Field(None, ge=1)
+    tokens_per_hour: int | None = Field(None, ge=1)  # input and output
+    tokens_per_day: int | None = Field(None, ge=1)
+
+    @property
+    def limited(self) -> bool:
+        return any(v is not None for v in self.model_dump().values())
+
+
+class QuotasConfig(Section):
+    """Checked before a turn starts."""
+
+    principal: QuotaConfig = QuotaConfig()  # each one
+    deployment: QuotaConfig = QuotaConfig()  # all together
+
+
 class ContextConfig(Section):
     """What the model is shown of earlier turns."""
 
@@ -224,6 +244,7 @@ class Config(Section):
     external: ExternalConfig = ExternalConfig()
     agents: dict[str, AgentConfig] = Field(min_length=1)
     limits: LimitsConfig = LimitsConfig()
+    quotas: QuotasConfig = QuotasConfig()
     context: ContextConfig = ContextConfig()
     citations: CitationsConfig = CitationsConfig()
     conversations: ConversationsConfig = ConversationsConfig()
