@@ -24,7 +24,15 @@ from pydantic_ai.toolsets import AbstractToolset
 
 from pg_retrieve_agent.citations import link
 from pg_retrieve_agent.config import Config, ExternalConfig, McpServerConfig, read_secret
-from pg_retrieve_agent.tools import CallTool, TurnState, http_client, limit_reached, mcp_toolset
+from pg_retrieve_agent.tools import (
+    CallTool,
+    TurnState,
+    attempt,
+    http_client,
+    limit_reached,
+    mcp_toolset,
+    quiet_close,
+)
 
 log = logging.getLogger("pg_retrieve_agent.servers")
 
@@ -55,7 +63,7 @@ class Server:
             raise ToolFailed("not_found: there is no such tool")
         if self.spec.scope == "external":
             check_arguments(args, self._inside(ctx.messages), self.external)
-        result = plain(await call(name, args))
+        result = plain(await attempt(call, name, args))
         url = None
         if self.spec.link:
             known = {**(result if isinstance(result, dict) else {}), **args}
@@ -125,16 +133,19 @@ class Servers:
             spec = config.servers[name]
             server = Server(name, config.prefix(name), spec, config.external, outside)
             self.items.append(server)
+            own = AsyncExitStack[Any]()
             try:
-                toolset = await self._connect(stack, server, token)
+                toolset = await self._connect(own, server, token)
                 offered = {t.name for t in await toolset.list_tools()}
             except Exception as exc:
+                await own.aclose()
                 if spec.required:
                     raise ServerError(name) from exc
                 log.warning(
                     "server not available", extra={"server": name, "error": type(exc).__name__}
                 )
                 continue
+            await stack.enter_async_context(own)
             if missing := sorted(set(spec.tools) - offered):
                 log.warning("tools not found", extra={"server": name, "tools": missing})
             if spec.use_instructions:
@@ -153,7 +164,7 @@ class Servers:
         client = http_client(own, spec.timeout_seconds, traced=spec.scope == "internal")
         await stack.enter_async_context(client)
         toolset = mcp_toolset(server.name, spec.url, client, spec.timeout_seconds, server.process)
-        await stack.enter_async_context(toolset)
+        await stack.enter_async_context(quiet_close(toolset))
         return toolset
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Coroutine, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
@@ -31,6 +31,7 @@ from pg_retrieve_agent.config import AgentConfig, Config
 from pg_retrieve_agent.errors import ApiError, invalid
 from pg_retrieve_agent.identity import Caller, Identity
 from pg_retrieve_agent.store import Store, new_id
+from pg_retrieve_agent.text import clean
 
 KEEPALIVE_S = 15.0
 """Sent as an SSE comment, so that a proxy does not close a stream while a model thinks."""
@@ -48,6 +49,15 @@ class Service:
     models: dict[str, Model]
     instrumentation: InstrumentationSettings
     running: set[asyncio.Task[None]] = field(default_factory=set)
+
+    storing: set[asyncio.Task[Any]] = field(default_factory=set)
+    """Not cancelled at shutdown, but waited for."""
+
+    def keep(self, work: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
+        task = asyncio.create_task(work)
+        self.storing.add(task)
+        task.add_done_callback(self.storing.discard)
+        return task
 
     def track(self, task: asyncio.Task[None]) -> None:
         self.running.add(task)
@@ -212,7 +222,7 @@ async def read[T: Body](request: Request, model: type[T], *, optional: bool = Fa
         if len(raw) > limit:
             raise ApiError(413, "request_too_large", f"the body is longer than {limit} bytes")
     try:
-        data = json.loads(raw) if raw or not optional else {}
+        data = clean(json.loads(raw)) if raw or not optional else {}
     except ValueError as exc:
         raise invalid("the body is not valid JSON", code="invalid_json") from exc
     if not isinstance(data, dict):
@@ -346,6 +356,7 @@ async def create_response(request: Request, svc: ServiceDep, who: CallerDep) -> 
         token=who.token,
         response=response,
         instrumentation=svc.instrumentation,
+        keep=svc.keep,
     )
     if asked.stream:
         return StreamingResponse(
@@ -357,7 +368,7 @@ async def create_response(request: Request, svc: ServiceDep, who: CallerDep) -> 
         async for _ in events:
             if await request.is_disconnected():
                 break
-    return JSONResponse(runner.response)
+    return JSONResponse(clean(runner.response))
 
 
 async def _sse(svc: Service, runner: turns.Runner) -> AsyncIterator[str]:
@@ -366,7 +377,8 @@ async def _sse(svc: Service, runner: turns.Runner) -> AsyncIterator[str]:
             if event is None:
                 yield ": keepalive\n\n"
             else:
-                yield f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+                data = json.dumps(clean(event), ensure_ascii=False)
+                yield f"event: {event['type']}\ndata: {data}\n\n"
 
 
 def _user_message(text: str) -> dict[str, Any]:

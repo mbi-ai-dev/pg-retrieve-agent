@@ -7,6 +7,7 @@ import json
 from collections.abc import AsyncIterator
 from typing import Any
 
+from pydantic_ai.exceptions import OutputTokenLimitExceeded
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -112,3 +113,42 @@ async def echo(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[A
         for part in message.parts
         if isinstance(part, UserPromptPart | TextPart)
     )
+
+
+async def dirty(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Any]:
+    """Reads, and answers with characters that cannot be stored."""
+    if not returns(messages):
+        yield call(0, "get_chunk", chunk_id="c-alpha")
+    else:
+        yield "a\x00b\ud800c [s1]"
+
+
+async def clumsy(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Any]:
+    """Names a tool wrongly three times, sends bad arguments, and then answers."""
+    step = sum(message.kind == "response" for message in messages)
+    if step < 3:
+        yield call(step, "look", x=step)
+    elif step == 3:
+        yield call(0, "search", lex=["x"], fields=[{"name": "year"}])
+        yield call(1, "search", lex=["x"], fields="year")
+    else:
+        yield "Done."
+
+
+async def stubborn(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Any]:
+    """Asks for a tool even when it has none."""
+    yield call(0, "search", lex=[f"try {len(messages)}"])
+
+
+async def cut_off(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Any]:
+    """Reaches the token limit in a tool call, as pydantic-ai reports it."""
+    yield "I look. "
+    raise OutputTokenLimitExceeded("the limit was reached")
+
+
+async def searches(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Any]:
+    """Searches once and answers, whatever came back."""
+    if not returns(messages):
+        yield call(0, "search", lex=["mass"])
+    else:
+        yield "Done."
