@@ -488,7 +488,8 @@ the agent never reads more than the core gives the user directly.
 - Servers are opened for every turn, with at most 5 seconds to connect. One that does not
   answer is left out of the turn and the prompt says so; a `required` one fails the turn.
 - A result is JSON where the server sends JSON, also as text. Beyond `max_result_chars`
-  it becomes cut text. Pictures are left out. `output` of the `mcp_call` is this result.
+  it becomes cut text. Citation link templates can still use fields of the original result.
+  Pictures are left out. `output` of the `mcp_call` is this result.
 - The title of a citation is server, tool and arguments; `pg_retrieve` in the annotation has
   `server`, `tool`, `arguments` and `rights`. Without a `link`, `url` is `mcp://server/tool`.
 - Redirects are followed only within the same origin.

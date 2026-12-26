@@ -2,22 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from conftest import Running, Script, Start, configuration
 from fake_core import CHUNKS, FakeCore, serve
 from fake_servers import SOURCE_TOKEN, FakeServer
+from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import AgentInfo
 from starlette.responses import RedirectResponse, Response
 
 import scripts
-from pg_retrieve_agent.config import ExternalConfig
-from pg_retrieve_agent.servers import check_arguments
+from pg_retrieve_agent.citations import SourceBook
+from pg_retrieve_agent.config import ExternalConfig, McpServerConfig
+from pg_retrieve_agent.servers import Server, check_arguments
+from pg_retrieve_agent.tools import TurnState
 
 
 def sections(source: str, papers: str, **more: Any) -> dict[str, Any]:
@@ -187,6 +192,36 @@ def test_a_redirect_does_not_lead_to_another_host(run: Any, source: FakeServer) 
         )
     assert "moved: not available now" in response.output_text
     assert seen == []
+
+
+@pytest.mark.parametrize("size", [10, 500])
+def test_citation_uses_result_fields_when_the_model_output_is_cut(size: int) -> None:
+    spec = McpServerConfig(
+        url="https://example.org/mcp",
+        scope="internal",
+        tools=["find"],
+        link="https://example.org/items/{slug}",
+        max_result_chars=100,
+    )
+    server = Server("source", "source", spec, ExternalConfig(), frozenset())
+    book = SourceBook([])
+    state = TurnState(None, book, 1, 1)
+    ctx = cast("RunContext[TurnState]", SimpleNamespace(deps=state, tool_call_id="call"))
+
+    async def find(_name: str, _args: dict[str, Any]) -> dict[str, str]:
+        return {"text": "x" * size, "slug": "example"}
+
+    out = asyncio.run(server.process(ctx, find, "find", {}))
+    if size > spec.max_result_chars:
+        assert len(out["result"]) == spec.max_result_chars
+        assert "note" in out
+    else:
+        assert out["result"]["slug"] == "example"
+        assert "note" not in out
+    assert state.raw["call"] == out["result"]
+    note = book.annotation(1, 0, 4)
+    assert note is not None
+    assert note["url"] == "https://example.org/items/example"
 
 
 def test_arguments_for_outside_are_short() -> None:
