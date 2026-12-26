@@ -46,6 +46,8 @@ HIDDEN = {
 """Parameters for the evaluation, not for a model."""
 CONNECT_S = 5.0
 """A server that does not answer must not hold up every turn."""
+CLOSE_S = 2.0
+"""Nor the end of one."""
 MAX_PAGES = 20
 """A read over more pages is not divided: each page costs a call."""
 NOISE = {"scores", "ranks", "index", "part", "fingerprint"}
@@ -61,6 +63,14 @@ class TurnState:
     max_tool_calls: int
     raw: dict[str, Any] = field(default_factory=dict)  # results as received, by call id
     limited: str | None = None  # why the model had to answer without tools
+    calls: int = 0
+    pins: list[str] | None = None  # as of the last call of `pin` or `unpin` in this turn
+
+    def count(self) -> None:
+        """One more tool call; refused beyond the limit, also within one step."""
+        if self.calls >= self.max_tool_calls:
+            raise ToolFailed("refused: no more tool calls in this turn; answer from what you have")
+        self.calls += 1
 
 
 CallTool = Callable[..., Awaitable[Any]]
@@ -88,7 +98,8 @@ class quiet_close[T]:  # noqa: N801
 
     async def __aexit__(self, *exc: Any) -> None:
         try:
-            await self.inner.__aexit__(*exc)
+            async with asyncio.timeout(CLOSE_S):
+                await self.inner.__aexit__(*exc)
         except Exception as error:
             if error is not exc[1]:
                 log.warning("connection not closed", extra={"error": type(error).__name__})
@@ -99,6 +110,7 @@ async def process(
 ) -> Any:
     """One tool call: scope on the way in, scope and handles on the way out."""
     state = ctx.deps
+    state.count()
     args = {k: v for k, v in args.items() if k not in HIDDEN}
     if name in SCOPED:
         args = scoped(args, state.collections)
@@ -256,7 +268,8 @@ def _cited(found: dict[str, Any], book: SourceBook) -> dict[str, Any]:
     source = fields.pop("source", None)
     doc = f"{found.get('collection')}\n{found.get('doc_id')}"
     if found.get("chunk_id"):
-        key = f"chunk\n{found['chunk_id']}"
+        # the core makes the id from the document's, so two collections can have the same
+        key = f"chunk\n{found.get('collection')}\n{found['chunk_id']}"
     elif found.get("text") is not None and found.get("lines"):
         first, last = found["lines"]
         key = f"lines\n{doc}\n{found.get('version')}\n{first}-{last}"
@@ -272,7 +285,7 @@ def limit_reached(ctx: RunContext[TurnState]) -> bool:
     state = ctx.deps
     if ctx.run_step > state.max_steps:
         state.limited = "max_steps"
-    elif ctx.usage.tool_calls >= state.max_tool_calls:
+    elif state.calls >= state.max_tool_calls:
         state.limited = "max_tool_calls"
     return state.limited is not None
 

@@ -18,12 +18,13 @@ from conftest import Start, configuration
 from fake_core import CHUNKS, FakeCore, serve
 from fake_servers import SOURCE_TOKEN, source_code
 from psycopg import sql
+from psycopg_pool import PoolTimeout
 from pydantic_ai.exceptions import ModelRetry, ToolFailed
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 import scripts
-from pg_retrieve_agent import store
+from pg_retrieve_agent import servers, store, tools
 from pg_retrieve_agent.app import create_app
 from pg_retrieve_agent.telemetry import setup_telemetry
 from pg_retrieve_agent.tools import attempt
@@ -276,3 +277,58 @@ def test_errors_meant_for_the_model_stay(told: Exception) -> None:
 
     with pytest.raises(type(told), match=str(told)):
         asyncio.run(attempt(call, "search", {}))
+
+
+def test_servers_that_hang_cost_little_time(start: Start, monkeypatch: pytest.MonkeyPatch) -> None:
+    for module in (tools, servers):
+        monkeypatch.setattr(module, "CONNECT_S", 0.5, raising=False)
+    with unreliable(b"tools/list", "hangs") as one, unreliable(b"tools/list", "hangs") as two:
+        config = {
+            name: {"url": f"{url}/mcp", "scope": "internal", "tools": ["find"]}
+            for name, url in (("one", one), ("two", two))
+        }
+        agents = {"widgets": {"model": "large", "servers": ["one", "two"]}}
+        client = start(scripts.plain, servers=config, agents=agents).client()
+        began = time.monotonic()
+        response = ask(client)
+        took = time.monotonic() - began
+    assert response.status == "completed"
+    assert took < 2.5  # one after the other, and until they answer: more than 6
+
+
+def test_calls_of_one_step_are_limited(start: Start, core: FakeCore) -> None:
+    response = ask(start(scripts.eager, limits={"max_tool_calls": 2}).client())
+    assert (response.status, response.incomplete_details.reason) == ("incomplete", "max_tool_calls")
+    assert response.output_text == "Done."
+    assert [name for name, *_ in core.calls].count("search") == 2
+    errors = [i.error for i in response.output if i.type == "mcp_call" and i.status == "failed"]
+    assert len(errors) == 6
+    assert "no more tool calls" in str(errors[0])
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "code"),
+    [
+        (PoolTimeout("no connection to host db"), 503, "database_unavailable"),
+        (GONE, 503, "database_unavailable"),
+        (RuntimeError("secret detail"), 500, "server_error"),
+    ],
+)
+def test_errors_have_the_documented_form(
+    start: Start, monkeypatch: pytest.MonkeyPatch, error: Exception, status: int, code: str
+) -> None:
+    async def fails(*args: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(store.Store, "conversations", fails)
+    url = f"{start(scripts.plain).url}/agent/v1/conversations"
+    r = httpx2.get(url, headers={"Authorization": "Bearer alice-token"})
+    assert (r.status_code, r.json()["error"]["code"]) == (status, code)
+    assert ("retry-after" in r.headers) == (status == 503)
+    assert str(error) not in r.text
+
+
+def test_an_id_that_the_database_refuses(start: Start) -> None:
+    url = f"{start(scripts.plain).url}/agent/v1/responses/resp%00"
+    r = httpx2.get(url, headers={"Authorization": "Bearer alice-token"})
+    assert (r.status_code, r.json()["error"]["code"]) == (400, "invalid_value")

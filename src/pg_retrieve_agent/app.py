@@ -34,6 +34,7 @@ from pg_retrieve_agent.telemetry import Telemetry, setup_logging, setup_telemetr
 log = logging.getLogger("pg_retrieve_agent.app")
 access_log = logging.getLogger("pg_retrieve_agent.access")
 
+POOL_TIMEOUT_S = 10.0  # then the client gets a 503
 STORING_S = 8.0  # at shutdown, for turns that are being stored
 READY_TIMEOUT_S = 2.0
 EXPIRE_EVERY_S = 3600.0
@@ -92,6 +93,7 @@ def create_app(
             min_size=config.database.pool_min,
             max_size=config.database.pool_max,
             kwargs={"options": _session_options(config)},
+            timeout=POOL_TIMEOUT_S,
             check=AsyncConnectionPool.check_connection,  # a restart leaves dead ones behind
             open=False,
         )

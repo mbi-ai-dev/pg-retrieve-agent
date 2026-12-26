@@ -21,6 +21,7 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    RetryPromptPart,
     TextPart,
     ThinkingPart,
     ToolCallPart,
@@ -239,9 +240,13 @@ def _leave_out(view: View, turns: list[range]) -> None:
 
 
 def _asks(message: ModelMessage) -> bool:
-    return isinstance(message, ModelRequest) and any(
-        isinstance(p, UserPromptPart) for p in message.parts
-    )
+    """Whether a turn begins here.
+
+    With tool results in the same message, it is a note of the library, such as that the
+    tools are withdrawn, and not a question.
+    """
+    kinds = {type(p) for p in message.parts} if isinstance(message, ModelRequest) else set()
+    return UserPromptPart in kinds and kinds.isdisjoint({ToolReturnPart, RetryPromptPart})
 
 
 # sources in tool results --------------------------------------------------------------
@@ -339,6 +344,13 @@ def pinned(messages: Sequence[ModelMessage]) -> list[str]:
     return out
 
 
+def _pins(ctx: RunContext[TurnState]) -> list[str]:
+    """The pins as of now. Calls of one step do not see each other in the messages."""
+    if ctx.deps.pins is None:
+        ctx.deps.pins = pinned(ctx.messages)
+    return ctx.deps.pins
+
+
 def own_tools(config: ContextConfig) -> list[AbstractToolset[TurnState]]:
     if not config.pinned_tokens:
         return []
@@ -354,13 +366,17 @@ def own_tools(config: ContextConfig) -> list[AbstractToolset[TurnState]]:
         Args:
             handle: The handle of a source you have read, such as s3.
         """
+        ctx.deps.count()
         handle = handle.strip("[] ")
         latest = _latest(ctx.messages)
         if handle not in latest:
             raise ToolFailed("not_found: no source with this handle")
-        size = sum(len(_dump(latest[h][1])) for h in {handle, *pinned(ctx.messages)} & {*latest})
+        pins = _pins(ctx)
+        size = sum(len(_dump(latest[h][1])) for h in {handle, *pins} & {*latest})
         if size > config.pinned_tokens * config.chars_per_token:
             raise ToolFailed("refused: the pinned sources are too long together; unpin one first")
+        if handle not in pins:
+            pins.append(handle)
         return {"pinned": handle}
 
     @tools.tool
@@ -370,9 +386,12 @@ def own_tools(config: ContextConfig) -> list[AbstractToolset[TurnState]]:
         Args:
             handle: The handle of the source, such as s3.
         """
+        ctx.deps.count()
         handle = handle.strip("[] ")
-        if handle not in pinned(ctx.messages):
+        pins = _pins(ctx)
+        if handle not in pins:
             raise ToolFailed("not_found: this source is not pinned")
+        pins.remove(handle)
         return {"unpinned": handle}
 
     async def offer(ctx: RunContext[TurnState], offered: list[Any]) -> list[Any]:
