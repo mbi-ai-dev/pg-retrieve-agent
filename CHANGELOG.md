@@ -1,3 +1,9 @@
+## v0.1.0rc4 (2026-12-30)
+
+### Feat
+
+- limit turns and tokens per principal and deployment
+
 ## v0.1.0rc3 (2026-12-26)
 
 ### Feat
