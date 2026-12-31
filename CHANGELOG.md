@@ -1,3 +1,14 @@
+## v0.1.0rc6 (2026-12-31)
+
+### Feat
+
+- allow 500 copied characters and ask for new sentences
+- limit copied text of restricted sources with an output guard
+
+### Fix
+
+- cut copied wording in the query a search result repeats
+
 ## v0.1.0rc5 (2026-12-31)
 
 ### Fix
