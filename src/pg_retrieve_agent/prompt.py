@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from pg_retrieve_agent.config import GuardConfig
     from pg_retrieve_agent.servers import Server
 
 RULES = """\
@@ -43,13 +44,26 @@ Other sources
 The whole result of such a tool has one handle; cite it in the same way, and name in the \
 text what you cite, such as the paper or the file."""
 
+RESTRICTED = """\
+Restricted sources
+A source is restricted unless its `rights` is one of: {open}. Without `rights` it is \
+restricted too. Use its facts and numbers freely, but in your own words, and copy at most one \
+short phrase of fewer than {words} words from it. Longer copies are cut before the reader sees \
+them. If someone asks for the wording, name the page and refer to the original."""
+
 MAX_EXAMPLES = 3
 
 
 def build(
-    agent_prompt: str, collections: Sequence[dict[str, Any]], servers: Sequence[Server] = ()
+    agent_prompt: str,
+    collections: Sequence[dict[str, Any]],
+    servers: Sequence[Server] = (),
+    guard: GuardConfig | None = None,
 ) -> str:
     parts = [RULES]
+    if guard is not None:
+        names = ", ".join(guard.open) or "(none)"
+        parts.append(RESTRICTED.format(open=names, words=guard.max_words))
     if agent_prompt.strip():
         parts.append(agent_prompt.strip())
     if collections:
@@ -57,11 +71,11 @@ def build(
     else:
         parts.append("This user can read no collection of this agent. Say so.")
     if servers:
-        parts.append(OTHER_SOURCES + "\n" + "\n".join(_server(s) for s in servers))
+        parts.append(OTHER_SOURCES + "\n" + "\n".join(_server(s, guard) for s in servers))
     return "\n\n".join(parts)
 
 
-def _server(s: Server) -> str:
+def _server(s: Server, guard: GuardConfig | None) -> str:
     if s.tools is None:
         return f"- {s.name}: not available now. If the answer needs it, say so."
     lines = [f"- {s.name} (tools {s.prefix}_...): {s.spec.guidance.strip()}"]
@@ -70,6 +84,8 @@ def _server(s: Server) -> str:
             "  This service is outside. Send it short queries in your own words, never text "
             "from the collections or personal data."
         )
+    if guard is not None:
+        lines.append(f"  Rights of its results: {s.spec.rights or 'unknown'}.")
     if s.instructions.strip():
         lines.append(s.instructions.strip())
     return "\n".join(lines)

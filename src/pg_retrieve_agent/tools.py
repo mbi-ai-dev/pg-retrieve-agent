@@ -348,10 +348,15 @@ def _without_trace(body: bytes) -> bytes:
     return json.dumps(message, ensure_ascii=False).encode() if found else body
 
 
-def http_client(token: str | None, timeout: float, *, traced: bool) -> httpx2.AsyncClient:
-    """A client for one turn, so that no token outlives it."""
+def http_client(
+    token: str | None, timeout: float, *, traced: bool, agent_token: str | None = None
+) -> httpx2.AsyncClient:
+    """A client for one turn, so that no token outlives it. `agent_token`: the core only."""
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    if agent_token:
+        headers["X-PGR-Agent-Token"] = agent_token
     return (httpx2.AsyncClient if traced else _NoTrace)(
-        headers={"Authorization": f"Bearer {token}"} if token else {},
+        headers=headers,
         timeout=timeout,
         event_hooks={"request": [_trace] if traced else [], "response": [_same_origin]},
     )

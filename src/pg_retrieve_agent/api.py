@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from opentelemetry import trace
+from opentelemetry.metrics import Counter
 from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, ValidationError
 from pydantic_ai.messages import (
     ModelMessage,
@@ -48,6 +49,7 @@ class Service:
     store: Store
     models: dict[str, Model]
     instrumentation: InstrumentationSettings
+    shortened: Counter  # passages that the output guard cut
     running: set[asyncio.Task[None]] = field(default_factory=set)
 
     storing: set[asyncio.Task[Any]] = field(default_factory=set)
@@ -358,6 +360,7 @@ async def create_response(request: Request, svc: ServiceDep, who: CallerDep) -> 
         token=who.token,
         response=response,
         instrumentation=svc.instrumentation,
+        shortened=svc.shortened,
         keep=svc.keep,
     )
     if asked.stream:

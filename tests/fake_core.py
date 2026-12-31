@@ -35,6 +35,13 @@ CHUNKS = {
         "title": "Plans", "heading_path": [], "lines": [1, 2], "pages": None, "text": "Secret.",
     },
 }  # fmt: skip
+PASSAGE = (
+    "After the long winter the committee weighed every widget twice in the old laboratory and "
+    "wrote each result into one green book that nobody was allowed to take home before the final "
+    "meeting in the spring of the following year."
+)
+"""The text of a restricted chunk, 41 words. Served only when `rights` is set."""
+AGENT_TOKEN = "agent-full-text"
 SOURCES = {"alpha": {"url": "https://example.org/alpha.pdf"}, "plan": None}
 LONG = {
     1: "# The long report", 2: "", 3: "The Beta widget has a mass of 15.1 kg.", 4: "",
@@ -55,6 +62,17 @@ class FakeCore:
         self.mcp_status: int | None = None  # answers every MCP request with this error
         self.readable = {"papers/widgets", "private/plans"}  # collections of every user
         self.url = ""
+        self.rights: dict[str, str | None] | None = None
+        """By document; None: a core without restricted text, or with it switched off."""
+        self.agent_tokens: list[str | None] = []
+
+    def marks(self, request: Any, doc_id: str) -> dict[str, Any]:
+        """`rights` and `text_limited`, as core 0.5 adds them."""
+        if self.rights is None:
+            return {}
+        rights = self.rights.get(doc_id)
+        full = request.headers.get("x-pgr-agent-token") == AGENT_TOKEN
+        return {"rights": rights, "text_limited": rights != "cc-by" and not full}
 
     def long(self, pages: dict[str, int] | None) -> CallToolResult:
         if self.pages_fail and pages:
@@ -73,6 +91,7 @@ class FakeCore:
         def record(ctx: Context, name: str, args: dict[str, Any]) -> None:
             request: Any = ctx.request_context.request
             token = request.headers.get("authorization", "")
+            self.agent_tokens.append(request.headers.get("x-pgr-agent-token"))
             self.calls.append((name, args, token, request.headers.get("traceparent")))
 
         @server.tool(structured_output=False)
@@ -119,7 +138,13 @@ class FakeCore:
             if chunk_id not in CHUNKS:
                 text = TextContent(type="text", text="not_found: no such chunk")
                 return CallToolResult(content=[text], is_error=True)
-            chunk = CHUNKS[chunk_id]
+            chunk = dict(CHUNKS[chunk_id])
+            marks = self.marks(ctx.request_context.request, str(chunk["doc_id"]))
+            if marks and chunk_id == "c-alpha":
+                chunk["text"] = PASSAGE
+            if marks.get("text_limited"):
+                chunk["snippet"] = {"text": str(chunk.pop("text"))[:200], "lines": [10, 14]}
+            chunk |= marks
             return result({**chunk, "fields": {"source": SOURCES[str(chunk["doc_id"])]}})
 
         @server.tool(structured_output=False)
@@ -149,7 +174,12 @@ class FakeCore:
             if doc_id == "long":
                 return self.long(pages)
             chunk = {k: v for k, v in CHUNKS["c-alpha"].items() if k != "chunk_id"}
-            return result({**chunk, "text": f"10\t{chunk['text']}", "next": None})
+            text = str(chunk["text"])
+            if marks := self.marks(ctx.request_context.request, doc_id):
+                text = PASSAGE
+            if marks.get("text_limited"):
+                return result({**chunk, **marks, "text": None, "next": None})
+            return result({**chunk, **marks, "text": f"10\t{text}", "next": None})
 
         @server.tool()
         def delete_everything() -> str:
@@ -173,8 +203,13 @@ class FakeCore:
 
 
 def result(body: dict[str, Any]) -> CallToolResult:
-    text = TextContent(type="text", text=json.dumps(body))
-    return CallToolResult(content=[text], structured_content=body)
+    """Like the core: the text of a read follows the JSON as a block of its own."""
+    apart = "chunk_id" not in body and body.get("text") is not None
+    head = {k: v for k, v in body.items() if k != "text"} if apart else body
+    blocks = [TextContent(type="text", text=json.dumps(head))]
+    if apart:
+        blocks.append(TextContent(type="text", text=body["text"]))
+    return CallToolResult(content=[*blocks], structured_content=body)
 
 
 @contextmanager

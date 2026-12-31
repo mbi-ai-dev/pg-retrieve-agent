@@ -78,10 +78,16 @@ def create_app(
     for server in config.servers.values():  # a missing secret stops the service here
         if server.token_secret:
             read_secret(server.token_secret)
+    if config.core.agent_token_secret:
+        read_secret(config.core.agent_token_secret)
     instrumentation = InstrumentationSettings(
         tracer_provider=tel.tracer_provider,
         meter_provider=tel.meter_provider,
         include_content=tel.capture_content,
+    )
+
+    shortened = tel.meter.create_counter(
+        "pg_retrieve_agent.guard.shortened", description="copied passages that were cut"
     )
 
     @asynccontextmanager
@@ -99,7 +105,9 @@ def create_app(
         )
         await pool.open(wait=False)
         store = Store(pool, config.limits.turn_seconds, config.quotas)
-        svc = Service(config, Identity(config.core, config.auth), store, chat, instrumentation)
+        svc = Service(
+            config, Identity(config.core, config.auth), store, chat, instrumentation, shortened
+        )
         app.state.service = svc
         expiry = asyncio.create_task(_expire(store, config.conversations.retention_days))
         log.info("started", extra={"version": pg_retrieve_agent.__version__})

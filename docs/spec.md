@@ -332,7 +332,7 @@ Two parts work together:
 - **The guard is the safety net,** in code, since a model does not follow a prompt every
   time. How often it acts measures how good the prompt is.
 
-**Proposed 2026-12-31**, now that the core has restricted text (core spec 1.13, since v0.5.0):
+Decided and built on 2026-12-31, on the core's restricted text (core spec 1.13, since v0.5.0):
 
 ### 8.1 Switching it on
 
@@ -368,8 +368,8 @@ Two parts work together:
 ### 8.3 What counts as copied
 
 - Words are compared in order, without case, punctuation, markup, line numbers and hyphens at
-  line ends. Numbers and symbols neither count nor interrupt a run, so a table of values is
-  not a quotation.
+  line ends. Numbers, symbols and single letters neither count nor interrupt a run, so a table
+  of values is not a quotation.
 - A run is the longest sequence of words that also stands in one restricted document.
   Citations within it do not interrupt it.
 - From `min_words` on, a run counts with all its characters towards `max_chars` of its
@@ -388,7 +388,8 @@ Two parts work together:
   `text: null` for a read, `text_limited: true`. Of another server's restricted result only
   the first `snippet_chars` characters are shown.
 - **`arguments` of an `mcp_call`** are written by the model and shown too. They are cut like an
-  answer in what the client gets; the tool is called with the original.
+  answer in what the client gets, with characters of their own; the tool is called with the
+  original. The same holds for its error message and for the arguments in a citation.
 - The record for later turns (7.1) stays complete, so the model can go on working. It is
   never sent to a client.
 
@@ -400,7 +401,8 @@ without any text.
 
 ### 8.6 Limits
 
-- Translation and close paraphrase are not detected.
+- Translation and close paraphrase are not detected, nor is text in scripts that do not
+  separate words, or text that the model spells out or encodes.
 - `max_chars` applies per response, as the core's limit applies per request. A persistent
   reader can collect a text over many answers; the quotas (10) slow that down.
 - No separate attribution line (`guard.attribution` in an earlier draft): the annotation
@@ -518,7 +520,7 @@ set.
    internal. arXiv follows once the argument check exists.
 3. **Context rules** (7.2) and pinning.
 4. **Output guard** (8), needed before restricted text is served. It depends on the core's
-   restricted-text feature (core spec 1.13), which core v0.3.0 does not have.
+   restricted-text feature (core spec 1.13), in the core since v0.5.0.
 5. Chat Completions, limits per principal, container image.
 
 Tests are functional, with a scripted model and local MCP servers, without network.
@@ -526,8 +528,8 @@ Quality is measured in the evaluation repository through the API.
 
 ## 14. Open points
 
-1. Confirm the proposals: the output guard (8), before it is built, and the limits for
-   external arguments (5.2, not needed before the first external server).
+1. Confirm the proposed limits for external arguments (5.2, not needed before the first
+   external server).
 2. **Model endpoint:** streamed and parallel tool calls, the round trip of their results
    and citing by handle worked with four chat models of the first planned endpoint, one
    simple question each (2026-12-24). Open: which model, judged on real questions, and
@@ -559,11 +561,11 @@ Quality is measured in the evaluation repository through the API.
 
 **Built:** `/v1/models`, `/v1/responses` (streaming and not), conversations, `/v1/info`,
 token pass-through, the core's tools within the agent's collections, citations, the limits
-of a turn, per principal and for the deployment, retention, traces and metrics.
+of a turn, per principal and for the deployment, the output guard (8), retention, traces and
+metrics.
 
-**Not built, and not accepted in the configuration:** the guard (8), rate limits of external
-servers (10), Chat Completions (3.3). **The agent's own `full_text` token is refused until the
-guard exists,** so the agent never reads more than the core gives the user directly.
+**Not built, and not accepted in the configuration:** rate limits of external servers (10),
+Chat Completions (3.3). The agent's own `full_text` token is refused unless the guard is on.
 
 **Settled while building:**
 

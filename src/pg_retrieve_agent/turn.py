@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from opentelemetry import trace
+from opentelemetry.metrics import Counter
 from pydantic_ai import Agent, AgentRunResultEvent
 from pydantic_ai.capabilities import Instrumentation
 from pydantic_ai.exceptions import (
@@ -46,7 +47,7 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 
 from pg_retrieve_agent import prompt, tools
 from pg_retrieve_agent.citations import Citer
-from pg_retrieve_agent.config import AgentConfig, Config
+from pg_retrieve_agent.config import AgentConfig, Config, read_secret
 from pg_retrieve_agent.context import (
     AGENT,
     OWN_TOOLS,
@@ -56,6 +57,7 @@ from pg_retrieve_agent.context import (
     own_tools,
     read_again,
 )
+from pg_retrieve_agent.guard import Cutter, Guard
 from pg_retrieve_agent.servers import ServerError, Servers
 from pg_retrieve_agent.store import Store, Turn, new_id
 
@@ -124,11 +126,13 @@ class Runner:
     token: str = field(repr=False)
     response: dict[str, Any]
     instrumentation: InstrumentationSettings
+    shortened: Counter
     keep: Callable[[Coroutine[Any, Any, Any]], asyncio.Task[Any]]
     """Starts work that outlives the turn's own task, also at shutdown."""
     queue: asyncio.Queue[Event | None] = field(default_factory=asyncio.Queue)
     _servers: Servers = field(default_factory=Servers)
     _state: tools.TurnState | None = None
+    _guard: Guard | None = None
     _sequence: int = 0
     _calls: dict[str, dict[str, Any]] = field(default_factory=dict)
     _open: dict[int, _Open] = field(default_factory=dict)
@@ -155,6 +159,8 @@ class Runner:
     async def run(self) -> None:
         messages: list[ModelMessage] | None = None
         cancelled = False
+        if self.config.guard is not None:
+            self._guard = Guard(self.config.guard)
         self.emit("response.created", response=self._snapshot())
         self.emit("response.in_progress", response=self._snapshot())
         try:
@@ -177,6 +183,7 @@ class Runner:
             if self.response["status"] == "in_progress":
                 self.response["status"] = "completed"
         self._close_items()
+        self._report_guard()
         self.response["completed_at"] = int(time.time())
         used = self.response["usage"]
         spent = used and self.keep(self.store.spend(self.principal, used["total_tokens"]))
@@ -238,12 +245,20 @@ class Runner:
         )
         self._state = state
         usage = RunUsage()
-        client = tools.http_client(self.token, self.config.core.timeout_seconds, traced=True)
+        core = self.config.core
+        client = tools.http_client(
+            self.token, core.timeout_seconds, traced=True,
+            agent_token=read_secret(core.agent_token_secret) if core.agent_token_secret else None,
+        )  # fmt: skip
+        history = ModelMessagesTypeAdapter.validate_python(self.turn.messages)
+        self._learn(history)
         server = tools.core_server(self.config, client)
         async with client, _entered(tools.quiet_close(server)), AsyncExitStack() as stack:
             await self._servers.open(stack, self.config, self.agent.servers, self.token)
             collections = await self._collections(server)
-            instructions = prompt.build(self.agent.prompt, collections, self._servers.items)
+            instructions = prompt.build(
+                self.agent.prompt, collections, self._servers.items, self.config.guard
+            )
             access = Access({c["name"] for c in collections}, set(self.agent.servers))
             model = ContextModel(
                 self.model,
@@ -272,7 +287,7 @@ class Runner:
                 async with agent.run_stream_events(
                     self.question,
                     deps=state,
-                    message_history=ModelMessagesTypeAdapter.validate_python(self.turn.messages),
+                    message_history=history,
                     model_settings=ModelSettings(max_tokens=self.response["max_output_tokens"]),
                     # the tools are withheld before this; it only stops a model that ignores that
                     usage_limits=UsageLimits(request_limit=limits.max_steps + 2),
@@ -311,6 +326,32 @@ class Runner:
         for name in ("shortened", "too_long", "no_access", "dropped_turns"):
             if report[name]:
                 span.add_event(f"context.{name}", {"pg_retrieve_agent.count": report[name]})
+
+    def _learn(self, messages: list[ModelMessage]) -> None:
+        """The restricted text that earlier turns were shown."""
+        for message in messages:
+            for part in message.parts if isinstance(message, ModelRequest) else ():
+                if isinstance(part, ToolReturnPart):
+                    self._learn_result(part.content)
+
+    def _learn_result(self, content: Any) -> None:
+        if self._guard is None:
+            return
+        rights = None
+        if isinstance(content, dict) and "result" in content:  # of a further server
+            handle = str(content.get("handle", "")).removeprefix("s")
+            known = self.turn.book.items.get(int(handle)) if handle.isdecimal() else None
+            rights = (known or {}).get("rights")
+        self._guard.learn(content, rights)
+
+    def _report_guard(self) -> None:
+        if self._guard is None:
+            return
+        report = self._guard.report()
+        self.response["pg_retrieve"] = {**self.response.get("pg_retrieve", {}), "guard": report}
+        if count := report["shortened"]:
+            self.shortened.add(count)
+            trace.get_current_span().add_event("guard.redacted", {"pg_retrieve_agent.count": count})
 
     async def _collections(self, server: Any) -> list[dict[str, Any]]:
         args = tools.scoped({}, self.agent.collections)
@@ -359,15 +400,24 @@ class Runner:
             "response.content_part.added",
             item_id=item["id"], output_index=at, content_index=0, part=json.loads(_dump(part)),
         )  # fmt: skip
-        return _Open(item, at, Citer(self.turn.book))
+        return _Open(item, at, Citer(self.turn.book), self._cutter())
+
+    def _cutter(self) -> Cutter | None:
+        return self._guard.cutter() if self._guard else None
 
     def _text(self, index: int, delta: str, *, final: bool = False) -> None:
         opened = self._open.get(index)
         if opened is None or opened.citer is None:
             return
         where = {"item_id": opened.item["id"], "output_index": opened.at, "content_index": 0}
+        if opened.cutter:
+            delta = opened.cutter.feed(delta, final=final)
         before = len(opened.citer.annotations)
         text, added = opened.citer.feed(delta, final=final)
+        for note in added:
+            details = note["pg_retrieve"]
+            if self._guard and "arguments" in details:  # written by the model as well
+                details["arguments"] = self._guard.values(details["arguments"])
         part = opened.item["content"][0]
         part["text"], part["annotations"] = opened.citer.text, opened.citer.annotations
         if text:
@@ -402,11 +452,15 @@ class Runner:
             "summary": [],
             "content": [{"type": "reasoning_text", "text": ""}],
         }
-        return _Open(item, self._add_item(item), None)
+        return _Open(item, self._add_item(item), None, self._cutter())
 
-    def _reasoning(self, index: int, delta: str) -> None:
+    def _reasoning(self, index: int, delta: str, *, final: bool = False) -> None:
         opened = self._open.get(index)
-        if opened is None or opened.citer is not None or not delta:
+        if opened is None or opened.citer is not None:
+            return
+        if opened.cutter:
+            delta = opened.cutter.feed(delta, final=final)
+        if not delta:
             return
         opened.item["content"][0]["text"] += delta
         self.emit(
@@ -415,6 +469,7 @@ class Runner:
         )  # fmt: skip
 
     def _end_reasoning(self, index: int, status: str = "completed") -> None:
+        self._reasoning(index, "", final=True)
         opened = self._open.pop(index, None)
         if opened is None:
             return
@@ -443,6 +498,8 @@ class Runner:
             "approval_request_id": None,
         }
         at = self._add_item(item)
+        if self._guard:
+            arguments = self._guard.arguments(arguments)
         item["arguments"] = arguments
         self._calls[call_id] = {"item": item, "at": at}
         where = {"item_id": item["id"], "output_index": at}
@@ -457,12 +514,25 @@ class Runner:
         good = isinstance(part, ToolReturnPart) and part.outcome == "success"
         if good:
             raw = state.raw.pop(part.tool_call_id, part.content)
+            if self._guard:
+                self._learn_result(part.content)
+                raw = self._limited(item["server_label"], raw)
             item["output"] = raw if isinstance(raw, str) else _dump(raw)
         else:
-            item["error"] = {"type": "mcp_tool_execution_error", "content": str(part.content)}
+            message = str(part.content)  # can repeat the arguments
+            message = self._guard.values(message) if self._guard else message
+            item["error"] = {"type": "mcp_tool_execution_error", "content": message}
         item["status"] = "completed" if good else "failed"
         self.emit(f"response.mcp_call.{item['status']}", item_id=item["id"], output_index=at)
         self.emit("response.output_item.done", output_index=at, item=item)
+
+    def _limited(self, server: str, raw: Any) -> Any:
+        """A tool result as far as the client may see it."""
+        if self._guard is None or server == AGENT:
+            return raw
+        if server == tools.CORE:
+            return self._guard.output(raw)
+        return self._guard.other_output(raw, self.config.servers[server].rights)
 
     def _close_items(self) -> None:
         """Items left open by a turn that ended early."""
@@ -484,6 +554,7 @@ class _Open:
     item: dict[str, Any]
     at: int
     citer: Citer | None
+    cutter: Cutter | None  # None: no output guard
 
 
 class _entered:  # noqa: N801
