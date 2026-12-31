@@ -208,6 +208,8 @@ def test_a_reader_never_gets_the_restricted_text(guarded: Any, core: FakeCore) -
     assert 100 < len(body["snippet"]["text"]) <= 200
     assert json.loads(read.output or "")["text"] is None
     assert CUT in search.arguments
+    found = json.loads(search.output or "")  # the core repeats the query
+    assert CUT in found["queries"]["lex"][0]["text"]
     asked = [args["lex"] for name, args, _, _ in core.calls if name == "search"]
     assert asked == [[PASSAGE]]  # the tool itself is called with the original
 
@@ -218,8 +220,8 @@ def test_a_reader_never_gets_the_restricted_text(guarded: Any, core: FakeCore) -
         assert end not in seen
     report = response.model_dump()["pg_retrieve"]["guard"]
     assert report == {"shortened": 2, "documents": ["papers/widgets/alpha"]}
-    found = [e.name for s in svc.spans.get_finished_spans() for e in s.events]
-    assert "guard.redacted" in found
+    names = [e.name for s in svc.spans.get_finished_spans() for e in s.events]
+    assert "guard.redacted" in names
     assert "pg_retrieve_agent.guard.shortened" in svc.metrics.get_metrics_data().to_json()
 
 

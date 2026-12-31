@@ -128,7 +128,9 @@ class FakeCore:
             chunk = dict(CHUNKS["c-alpha"])
             text = chunk.pop("text")
             hit = {**chunk, "snippet": {"text": text}, "scores": {"final": 0.5}}
-            return result({"hits": [{**hit, "fields": {"source": SOURCES["alpha"]}}]})
+            hit["fields"] = {"source": SOURCES["alpha"]}
+            asked = [{"text": q, "source": "original"} for q in lex or []]
+            return result({"hits": [hit], "queries": {"lex": asked, "vec": []}})
 
         @server.tool(structured_output=False)
         def get_chunk(

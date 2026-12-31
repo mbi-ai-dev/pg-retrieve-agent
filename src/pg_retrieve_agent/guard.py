@@ -162,10 +162,11 @@ class Guard:
         """A result of the core in the core's own form for restricted text (its spec 1.13)."""
         if not isinstance(result, dict):
             return self._beginning(result)
-        out = self._entry(result)
-        if isinstance(out.get("hits"), list):
-            out["hits"] = [self._entry(h) for h in out["hits"]]
-        return out
+        if not isinstance(result.get("hits"), list):
+            return self._entry(result)
+        # The rest of a search result repeats the query, which the model wrote.
+        out = {k: self.values(v) for k, v in result.items() if k != "hits"}
+        return {"hits": [self._entry(h) for h in result["hits"]], **out}
 
     def _entry(self, entry: dict[str, Any]) -> dict[str, Any]:
         if not self.restricted(entry.get("rights")) or not {"text", "snippet"} & entry.keys():

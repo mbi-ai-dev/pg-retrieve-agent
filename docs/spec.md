@@ -389,7 +389,8 @@ Decided and built on 2026-12-31, on the core's restricted text (core spec 1.13, 
   the first `snippet_chars` characters are shown.
 - **`arguments` of an `mcp_call`** are written by the model and shown too. They are cut like an
   answer in what the client gets, with characters of their own; the tool is called with the
-  original. The same holds for its error message and for the arguments in a citation.
+  original. The same holds for its error message, for the arguments in a citation, and for the
+  query that the core repeats in a search result (`queries`).
 - The record for later turns (7.1) stays complete, so the model can go on working. It is
   never sent to a client.
 
