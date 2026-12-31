@@ -136,19 +136,25 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(out, default=str, ensure_ascii=False)
 
 
-def _stack(exc: BaseException) -> Iterator[str]:
-    """An exception and what led to it: types, status codes and stacks, no messages."""
+def _stack(exc: BaseException, seen: set[int] | None = None) -> Iterator[str]:
+    """An exception and what led to it: types, status codes and stacks, no messages.
+
+    Each one once: those of the MCP library can refer to each other in a circle.
+    """
+    seen = set() if seen is None else seen
+    seen.add(id(exc))
     cause = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
-    if cause is not None:
-        yield from _stack(cause)
+    if cause is not None and id(cause) not in seen:
+        yield from _stack(cause, seen)
         yield "\nwhich led to\n\n"
     yield from traceback.format_tb(exc.__traceback__)
     status = getattr(exc, "status_code", None)
     yield type(exc).__qualname__ + (f" (status {status})" if isinstance(status, int) else "") + "\n"
     if isinstance(exc, BaseExceptionGroup):
         for inner in exc.exceptions:
-            yield "\nwith\n\n"
-            yield from _stack(inner)
+            if id(inner) not in seen:
+                yield "\nwith\n\n"
+                yield from _stack(inner, seen)
 
 
 class TextFormatter(logging.Formatter):

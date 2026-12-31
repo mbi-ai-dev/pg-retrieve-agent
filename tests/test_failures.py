@@ -28,6 +28,7 @@ from pg_retrieve_agent import servers, store, tools
 from pg_retrieve_agent.app import create_app
 from pg_retrieve_agent.telemetry import setup_telemetry
 from pg_retrieve_agent.tools import attempt
+from pg_retrieve_agent.turn import Runner
 
 pytestmark = pytest.mark.db
 
@@ -332,3 +333,24 @@ def test_an_id_that_the_database_refuses(start: Start) -> None:
     url = f"{start(scripts.plain).url}/agent/v1/responses/resp%00"
     r = httpx2.get(url, headers={"Authorization": "Bearer alice-token"})
     assert (r.status_code, r.json()["error"]["code"]) == (400, "invalid_value")
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("status", [401, 500])
+def test_a_core_that_refuses_mcp_fails_the_turn(start: Start, core: FakeCore, status: int) -> None:
+    core.mcp_status = status
+    client = start(scripts.plain).client().with_options(timeout=10)
+    response = client.responses.create(model="widgets", input="Hello")
+    assert response.status == "failed"
+    assert response.error
+    assert response.error.code == "server_error"
+
+
+@pytest.mark.db
+def test_a_turn_that_dies_ends_its_stream(start: Start, monkeypatch: pytest.MonkeyPatch) -> None:
+    def dies(self: Runner) -> None:
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(Runner, "_close_items", dies)
+    client = start(scripts.plain).client().with_options(timeout=10)
+    list(client.responses.create(model="widgets", input="Hello", stream=True))  # it ends

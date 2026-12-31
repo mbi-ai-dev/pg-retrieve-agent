@@ -66,3 +66,13 @@ def test_libraries_log_only_warnings(
     others = {m for m in logged if "pg_retrieve_agent" not in m}
     assert all(m.startswith("warning") for m in others)
     assert bool(others) == (level != "error")
+
+
+def test_exceptions_that_refer_to_each_other() -> None:
+    """The MCP library raises such ones; following them must end."""
+    first, second = ValueError("one"), ExceptionGroup("two", [KeyError("three")])
+    first.__cause__, second.__cause__ = second, first
+    record = logging.LogRecord("x", logging.WARNING, "", 0, "failed", None, None)
+    record.exc_info = (ValueError, first, None)
+    out = json.loads(JsonFormatter().format(record))["exception"]
+    assert [out.count(n) for n in ("ValueError", "ExceptionGroup", "KeyError")] == [1, 1, 1]
