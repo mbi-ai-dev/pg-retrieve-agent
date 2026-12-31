@@ -52,6 +52,7 @@ class FakeCore:
         self.me_calls = 0
         self.delay = 0.0
         self.pages_fail = False
+        self.mcp_status: int | None = None  # answers every MCP request with this error
         self.readable = {"papers/widgets", "private/plans"}  # collections of every user
         self.url = ""
 
@@ -160,7 +161,15 @@ class FakeCore:
             return JSONResponse(user or {"error": "unauthenticated"}, 200 if user else 401)
 
         server.custom_route("/v1/me", methods=["GET"])(me)
-        return server.streamable_http_app(json_response=True, stateless_http=True)
+        app = server.streamable_http_app(json_response=True, stateless_http=True)
+
+        async def failing(scope: Any, receive: Any, send: Any) -> None:
+            if self.mcp_status and scope.get("path") == "/mcp":
+                await JSONResponse({"error": "no"}, self.mcp_status)(scope, receive, send)
+            else:
+                await app(scope, receive, send)
+
+        return failing
 
 
 def result(body: dict[str, Any]) -> CallToolResult:

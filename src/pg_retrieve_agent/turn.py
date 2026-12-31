@@ -527,6 +527,8 @@ async def events(
     Leaving the iterator early cancels the turn, which then records what it has.
     """
     task = asyncio.create_task(runner.run())
+    # it ends the queue itself; this is for an error in doing so, or the client would wait
+    task.add_done_callback(lambda _: runner.queue.put_nowait(None))
     started(task)
     try:
         while True:
