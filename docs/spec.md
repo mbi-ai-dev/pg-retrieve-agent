@@ -327,8 +327,9 @@ the answer is limited, never the facts and numbers.
 Two parts work together:
 
 - **The prompt does most of the work:** answer in your own words, quote restricted sources
-  only briefly, and cite the page so that the reader can look up the details. It is tuned
-  with the evaluation. An answer that follows it is never touched by the guard.
+  only briefly, and cite the page so that the reader can look up the details. It says that a
+  sentence following the source's wording is a copy too, and is cut. It is tuned with the
+  evaluation. An answer that follows it is never touched by the guard.
 - **The guard is the safety net,** in code, since a model does not follow a prompt every
   time. How often it acts measures how good the prompt is.
 
@@ -351,7 +352,7 @@ Decided and built on 2026-12-31, on the core's restricted text (core spec 1.13, 
 | `open` | required | rights that are not limited, compared exactly |
 | `min_words` | 8 | a shorter run of the same words is ordinary wording |
 | `max_words` | 25 | longest run that is let through |
-| `max_chars` | 200 | copied text per document and response |
+| `max_chars` | 500 | copied text per document and response |
 | `snippet_chars` | 200 | text of a restricted source in the `output` of a tool call |
 
 ### 8.2 What is restricted
@@ -404,6 +405,10 @@ without any text.
 
 - Translation and close paraphrase are not detected, nor is text in scripts that do not
   separate words, or text that the model spells out or encodes.
+- `max_chars` was 200 at first. In a small trial with a real model on 2026-12-31 that cut
+  sentences in most answers to ordinary questions, since models stay close to the wording of a
+  source: 14 cuts in 10 answers, and 1 with 500 characters and the present prompt. The papers
+  were made up and very short; the value is to be checked in the evaluation.
 - `max_chars` applies per response, as the core's limit applies per request. A persistent
   reader can collect a text over many answers; the quotas (10) slow that down.
 - No separate attribution line (`guard.attribution` in an earlier draft): the annotation

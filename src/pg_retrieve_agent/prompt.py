@@ -48,8 +48,10 @@ RESTRICTED = """\
 Restricted sources
 A source is restricted unless its `rights` is one of: {open}. Without `rights` it is \
 restricted too. Use its facts and numbers freely, but in your own words, and copy at most one \
-short phrase of fewer than {words} words from it. Longer copies are cut before the reader sees \
-them. If someone asks for the wording, name the page and refer to the original."""
+short phrase of fewer than {words} words from it. A sentence that follows the wording or word \
+order of the source counts as a copy, also without quotation marks, and is cut in the middle, so \
+the reader gets a broken sentence. State what is asked in new, shorter sentences of your own. If \
+someone asks for the wording, name the page and refer to the original."""
 
 MAX_EXAMPLES = 3
 

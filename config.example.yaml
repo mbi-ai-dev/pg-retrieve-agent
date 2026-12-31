@@ -67,7 +67,7 @@ citations:
 # guard:                            # limits copied text of restricted sources (spec 8); off without it
 #   open: [cc0, cc-by]              # rights without limits; not wider than the core's own list
 #   max_words: 25                   # longest copied run
-#   max_chars: 200                  # copied text per document and answer
+#   max_chars: 500                  # copied text per document and answer
 # With it the agent may read restricted text in full, with a `full_text` token of the core
 # (0.5 or later): core.agent_token_secret names the variable that holds it.
 

@@ -223,7 +223,7 @@ class GuardConfig(Section):
     open: list[str]  # rights that are not limited; not wider than the core's own list
     min_words: int = Field(8, ge=3)  # a shorter run is ordinary wording
     max_words: int = Field(25, ge=3)  # longest run that is let through
-    max_chars: int = Field(200, ge=0)  # copied text per document and response
+    max_chars: int = Field(500, ge=0)  # copied text per document and response
     snippet_chars: int = Field(200, ge=0)  # of a restricted source in a tool call's output
 
     @model_validator(mode="after")
