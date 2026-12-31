@@ -223,7 +223,7 @@ servers:
 
 ## 6. Citations
 
-- **Proposed:** the agent gives every source it shows the model a short handle (`s1`,
+- **Handles** (decided 2026-12-31): the agent gives every source it shows the model one (`s1`,
   `s2`, ...), unique in the conversation, and the model cites `[s3]`. The agent resolves
   handles in code. A handle that does not exist is removed and recorded as an event, so
   an invented citation never reaches the reader as a citation.
@@ -255,8 +255,8 @@ result as received, handles, token usage, trace id, the agent's name and configu
 hash. Stored results can contain restricted text, so the database is part of the licensed
 processing.
 
-- Deleting a conversation deletes all of it. `conversations.retention_days` (**proposed**
-  default 90) removes conversations unused for that long.
+- Deleting a conversation deletes all of it. `conversations.retention_days` (default
+  90, decided 2026-12-31) removes conversations unused for that long.
 - `store: false` keeps nothing after the response but the count of turns and tokens (10).
 - Storing is tried again when the database does not answer. If it still fails, the response
   says `store: false`, and the turn is marked `failed` as soon as the database is back, which
@@ -327,28 +327,92 @@ the answer is limited, never the facts and numbers.
 Two parts work together:
 
 - **The prompt does most of the work:** answer in your own words, quote restricted sources
-  only briefly, and cite the page so that the reader can look up the details. It is tuned
-  with the evaluation. An answer that follows it is never touched by the guard.
+  only briefly, and cite the page so that the reader can look up the details. It says that a
+  sentence following the source's wording is a copy too, and is cut. It is tuned with the
+  evaluation. An answer that follows it is never touched by the guard.
 - **The guard is the safety net,** in code, since a model does not follow a prompt every
   time. How often it acts measures how good the prompt is.
 
+Decided and built on 2026-12-31, on the core's restricted text (core spec 1.13, since v0.5.0):
 
-- Each source has `rights`: from the core's hit, or the server's `rights` setting. The
-  values that count as open are configuration (`guard.open`); a missing value is
-  restricted.
-- The answer is compared with all restricted text shown to the model in the conversation,
-  on normalised words. A run longer than `guard.max_words` (default 25) or, summed
-  per document, more than `guard.max_chars` (default 200) is shortened, and the
-  citation remains.
-- For open sources that require attribution (`guard.attribution`), the annotation carries
-  the attribution line.
-- Source code under an open licence is quoted freely: its server's `rights` setting names
-  the licence, and `guard.open` contains it.
-- **Streaming.** Text cannot be recalled once sent, so the guard holds back the last
-  `guard.max_words` words until they are checked. The delay is about one sentence.
-- **Tool results.** `output` of an `mcp_call` shows only metadata and a short snippet for
-  restricted sources, in the stream and in stored responses. The full text stays inside.
-- Translation and close paraphrase are not detected. This is a known limit.
+### 8.1 Switching it on
+
+- The guard is on when the configuration has a `guard` section. `guard.open`, the rights that
+  count as open, is then required; an empty list restricts everything.
+- `core.agent_token_secret` is accepted only together with `guard`. The token goes to the core
+  as `X-PGR-Agent-Token` with every MCP call and nowhere else. If the core refuses it, the
+  turn fails with `server_error`, not 401, since the user's own token is not at fault.
+- `guard.open` must not be wider than the core's `access.restricted_text.open`. The agent
+  cannot check this: with its token it gets every text in full.
+- The guard also works without the agent token. A core before v0.5.0, or with the feature off,
+  sends no `rights`, so all its text counts as restricted.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `open` | required | rights that are not limited, compared exactly |
+| `min_words` | 8 | a shorter run of the same words is ordinary wording |
+| `max_words` | 25 | longest run that is let through |
+| `max_chars` | 500 | copied text per document and response |
+| `snippet_chars` | 200 | text of a restricted source in the `output` of a tool call |
+
+### 8.2 What is restricted
+
+- Text from the core by the `rights` of its result, text of other servers by their `rights`
+  setting. A missing or unknown value is restricted.
+- The answer is compared with the restricted text of all tool results on this branch of the
+  conversation, also those now shown as stubs (7.2).
+- Titles, headings and metadata are not text in this sense, as in the core. A document's
+  title is never shortened, although it also stands in its text.
+- Open sources are never limited, source code under an open licence included. If the same
+  words also stand in a restricted source, they count as copied from that one.
+
+### 8.3 What counts as copied
+
+- Words are compared in order, without case, punctuation, markup, line numbers and hyphens at
+  line ends. Numbers, symbols and single letters neither count nor interrupt a run, so a table
+  of values is not a quotation.
+- A run is the longest sequence of words that also stands in one restricted document.
+  Citations within it do not interrupt it.
+- From `min_words` on, a run counts with all its characters towards `max_chars` of its
+  document. So changing a word now and then does not help.
+- A run is cut after `max_words`, or as soon as it counts and its document has no characters
+  left. The rest of the run is replaced by `[…]`. Its citations stay, so the reader can
+  look up the passage, and the text goes on where the run ends.
+
+### 8.4 Where it applies
+
+- **Answers,** and reasoning where it is shown. They share the characters of a response.
+- **Streaming.** The first words of a run may always be sent, so only an unfinished word is
+  held back and the answer is not delayed. (An earlier draft held back `max_words` words.)
+- **`output` of an `mcp_call`,** in the stream and in stored responses. Restricted results of
+  the core get the core's own limited form: `snippet` instead of `text` for hits and chunks,
+  `text: null` for a read, `text_limited: true`. Of another server's restricted result only
+  the first `snippet_chars` characters are shown.
+- **`arguments` of an `mcp_call`** are written by the model and shown too. They are cut like an
+  answer in what the client gets, with characters of their own; the tool is called with the
+  original. The same holds for its error message, for the arguments in a citation, and for the
+  query that the core repeats in a search result (`queries`).
+- The record for later turns (7.1) stays complete, so the model can go on working. It is
+  never sent to a client.
+
+### 8.5 Reporting
+
+`pg_retrieve.guard` of a response has `shortened`, the number of cut runs, and `documents`,
+those they came from. The trace has the count as an event and the metrics as a counter,
+without any text.
+
+### 8.6 Limits
+
+- Translation and close paraphrase are not detected, nor is text in scripts that do not
+  separate words, or text that the model spells out or encodes.
+- `max_chars` was 200 at first. In a small trial with a real model on 2026-12-31 that cut
+  sentences in most answers to ordinary questions, since models stay close to the wording of a
+  source: 14 cuts in 10 answers, and 1 with 500 characters and the present prompt. The papers
+  were made up and very short; the value is to be checked in the evaluation.
+- `max_chars` applies per response, as the core's limit applies per request. A persistent
+  reader can collect a text over many answers; the quotas (10) slow that down.
+- No separate attribution line (`guard.attribution` in an earlier draft): the annotation
+  already has title, link and `rights`, from which the UI can make one.
 
 ## 9. The loop
 
@@ -421,7 +485,7 @@ agents:
 quotas:                         # none by default (10)
   principal: {turns_per_hour: 60, tokens_per_day: 5000000}
   deployment: {tokens_per_day: 50000000}
-guard: {open: [cc0, cc-by, open-source]}
+guard: {open: [cc0, cc-by, open-source]}   # off without this section (8)
 ```
 
 `collections` is enforced in code on the arguments of every core tool, not left to the
@@ -462,7 +526,7 @@ set.
    internal. arXiv follows once the argument check exists.
 3. **Context rules** (7.2) and pinning.
 4. **Output guard** (8), needed before restricted text is served. It depends on the core's
-   restricted-text feature (core spec 1.13), which core v0.3.0 does not have.
+   restricted-text feature (core spec 1.13), in the core since v0.5.0.
 5. Chat Completions, limits per principal, container image.
 
 Tests are functional, with a scripted model and local MCP servers, without network.
@@ -470,8 +534,8 @@ Quality is measured in the evaluation repository through the API.
 
 ## 14. Open points
 
-1. Confirm the proposals: citation handles (6), retention (7), limits for
-   external arguments (5.2, not needed before the first external server).
+1. Confirm the proposed limits for external arguments (5.2, not needed before the first
+   external server).
 2. **Model endpoint:** streamed and parallel tool calls, the round trip of their results
    and citing by handle worked with four chat models of the first planned endpoint, one
    simple question each (2026-12-24). Open: which model, judged on real questions, and
@@ -503,11 +567,11 @@ Quality is measured in the evaluation repository through the API.
 
 **Built:** `/v1/models`, `/v1/responses` (streaming and not), conversations, `/v1/info`,
 token pass-through, the core's tools within the agent's collections, citations, the limits
-of a turn, per principal and for the deployment, retention, traces and metrics.
+of a turn, per principal and for the deployment, the output guard (8), retention, traces and
+metrics.
 
-**Not built, and not accepted in the configuration:** the guard (8), rate limits of external
-servers (10), Chat Completions (3.3). **The agent's own `full_text` token is refused until the
-guard exists,** so the agent never reads more than the core gives the user directly.
+**Not built, and not accepted in the configuration:** rate limits of external servers (10),
+Chat Completions (3.3). The agent's own `full_text` token is refused unless the guard is on.
 
 **Settled while building:**
 

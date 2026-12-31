@@ -38,3 +38,15 @@ def test_the_hash_follows_what_changes_answers() -> None:
     base = configuration("http://core").config_hash
     assert configuration("http://other").config_hash == base
     assert configuration("http://core", limits={"max_steps": 2}).config_hash != base
+
+
+def test_the_agent_token_needs_the_guard() -> None:
+    core = {"agent_token_secret": "PGA_CORE_AGENT_TOKEN"}
+    with pytest.raises(ValueError, match="guard"):
+        configuration("http://core", core={"url": "http://core", **core})
+    with pytest.raises(ValueError, match="open"):
+        configuration("http://core", guard={})
+    with pytest.raises(ValueError, match="min_words"):
+        configuration("http://core", guard={"open": [], "min_words": 9, "max_words": 8})
+    config = configuration("http://core", core={"url": "http://core", **core}, guard={"open": []})
+    assert config.config_hash != configuration("http://core").config_hash

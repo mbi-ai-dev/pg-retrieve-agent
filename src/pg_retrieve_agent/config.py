@@ -75,6 +75,7 @@ class CoreConfig(Section):
     mcp_path: str = Field("/mcp", pattern=r"^/")
     me_path: str = Field("/v1/me", pattern=r"^/")  # core 0.3 and older: /me
     timeout_seconds: float = Field(30, gt=0)
+    agent_token_secret: str | None = None  # a `full_text` token; only together with the guard
 
     @property
     def mcp_url(self) -> str:
@@ -216,6 +217,22 @@ class CitationsConfig(Section):
     """Templates over the fields of a document's `source`; the first complete one is used."""
 
 
+class GuardConfig(Section):
+    """How much wording of restricted sources a reader gets (docs/spec.md 8)."""
+
+    open: list[str]  # rights that are not limited; not wider than the core's own list
+    min_words: int = Field(8, ge=3)  # a shorter run is ordinary wording
+    max_words: int = Field(25, ge=3)  # longest run that is let through
+    max_chars: int = Field(500, ge=0)  # copied text per document and response
+    snippet_chars: int = Field(200, ge=0)  # of a restricted source in a tool call's output
+
+    @model_validator(mode="after")
+    def _order(self) -> GuardConfig:
+        if self.min_words > self.max_words:
+            raise ValueError("min_words must not exceed max_words")
+        return self
+
+
 class ConversationsConfig(Section):
     retention_days: int = Field(90, ge=0)  # after the last turn; 0 keeps them
 
@@ -247,11 +264,14 @@ class Config(Section):
     quotas: QuotasConfig = QuotasConfig()
     context: ContextConfig = ContextConfig()
     citations: CitationsConfig = CitationsConfig()
+    guard: GuardConfig | None = None  # None: off
     conversations: ConversationsConfig = ConversationsConfig()
     telemetry: TelemetryConfig = TelemetryConfig()
 
     @model_validator(mode="after")
     def _references(self) -> Config:
+        if self.core.agent_token_secret and self.guard is None:
+            raise ValueError("core.agent_token_secret needs the output guard, section guard")
         for name, agent in self.agents.items():
             if agent.model not in self.models.chat:
                 raise ValueError(f"agents.{name}: unknown chat model {agent.model!r}")
@@ -281,6 +301,8 @@ class Config(Section):
         """Over what can change answers; no URLs and no secrets."""
         dumped = self.model_dump(mode="json", by_alias=True)
         out = {name: dumped[name] for name in HASHED_SECTIONS}
+        if self.guard is not None:
+            out["guard"] = dumped["guard"]
         out["models"].pop("endpoints")
         for server in out["servers"].values():
             server.pop("url")

@@ -10,11 +10,12 @@ OpenAI-compatible API. Used by `pg-retrieve-chat` and by the evaluation.
   configuration from a deployment package (`pg-retrieve-delphi`, `pg-retrieve-mbi`).
 
 Status: the first version is implemented (spec section 15 says what is built and what is
-not). The agent's own `full_text` token must stay refused until the output guard exists.
+not). The agent's own `full_text` token must stay refused unless the output guard is on.
 
 Modules in `src/pg_retrieve_agent`: `api` (routes), `turn` (one turn as a stream of
 events), `tools` (the core's MCP tools: scope, handles), `servers` (further MCP servers,
-and what may leave to external ones), `citations`, `context`
+and what may leave to external ones), `citations`, `guard` (copied wording of restricted
+sources), `context`
 (what the model sees of earlier turns), `store`
 (PostgreSQL), `quotas` (turns and tokens per principal and for the deployment), `identity`
 (`/v1/me`), `prompt`, `text` (characters that cannot be stored), `config`, `app` (lifecycle).
