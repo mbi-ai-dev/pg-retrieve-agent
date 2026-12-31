@@ -1,3 +1,9 @@
+## v0.1.0rc5 (2026-12-31)
+
+### Fix
+
+- end a turn when the core refuses its MCP connection
+
 ## v0.1.0rc4 (2026-12-30)
 
 ### Feat
